@@ -40,6 +40,8 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
+from .types import this_year
+
 
 @dataclass(frozen=True)
 class ValidationResult:
@@ -148,12 +150,14 @@ def _check_arxiv_version(ver: Optional[str]) -> Optional[ValidationResult]:
 
 
 def validate_arxiv_id(
-    s: str, current_year: int = 2026
+    s: str, current_year: Optional[int] = None
 ) -> ValidationResult:
     """Check that ``s`` is a well-formed arXiv identifier.
 
     Does NOT check that the paper exists.
     """
+    if current_year is None:
+        current_year = this_year()
     if not isinstance(s, str) or not s:
         return ValidationResult(False, "empty", "empty arXiv ID")
     s = s.strip()

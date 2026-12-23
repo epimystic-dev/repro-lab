@@ -6,6 +6,7 @@ the rest of the package - and the lab-wide shared contract - agrees on.
 
 from __future__ import annotations
 
+import datetime
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import List, Optional, Tuple
@@ -70,6 +71,11 @@ class ScanResult:
         }
 
 
+def this_year() -> int:
+    """The year on the clock of the machine running the scan."""
+    return datetime.date.today().year
+
+
 @dataclass(frozen=True)
 class Options:
     """Scan-time options surfaced by the CLI."""
@@ -78,7 +84,7 @@ class Options:
     include_info: bool = False
     disabled: Tuple[str, ...] = ()
     only: Tuple[str, ...] = ()
-    current_year: int = 2026
+    current_year: int = field(default_factory=this_year)
 
     def rule_enabled(self, rule_id: str) -> bool:
         if self.only and rule_id not in self.only:
@@ -94,4 +100,5 @@ __all__ = [
     "Finding",
     "ScanResult",
     "Options",
+    "this_year",
 ]

@@ -77,6 +77,11 @@ python -m evalrunlint --current-year 2026 path/to/results.jsonl
 Passed a directory, `evalrunlint` recursively scans files with the
 extensions `.json` and `.jsonl`.
 
+EVAL-009 compares the year of a timestamp with the current year, which
+comes from the system clock. The result can therefore change when a new
+year begins, and a machine with a wrong clock gives wrong results. Pass
+`--current-year YEAR` to get the same result on every date.
+
 ### Exit codes
 
 Per the lab-wide CLI contract:
@@ -159,6 +164,13 @@ string.)
 
 Tests write scratch files into `.pytest_tmp/`, which is dot-prefixed and
 git-ignored.
+
+## Changes
+
+- **0.1.1** - Without `--current-year`, the current year now comes from the
+  system clock. `Options()` uses the same default. In 0.1.0 it was always
+  2026, so from 1 January 2027 correct 2027 timestamps would have been
+  reported as being in the future.
 
 ## License
 

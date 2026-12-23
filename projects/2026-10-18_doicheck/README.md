@@ -55,6 +55,12 @@ python -m doicheck --current-year 2026 path/to/references.bib
 Passed a directory, `doicheck` recursively scans files with the extensions
 `.bib`, `.bibtex`, `.tex`, `.txt`, `.md`, and `.rst`.
 
+The checks for a year in the future (DOI-005, DOI-011, and DOI-015 for
+`eprint` fields) compare with the current year, which comes from the system
+clock. The result can therefore change when a new year begins, and a machine
+with a wrong clock gives wrong results. Pass `--current-year YEAR` to get
+the same result on every date.
+
 ### Exit codes
 
 Per the lab-wide CLI contract:
@@ -87,6 +93,9 @@ Per the lab-wide CLI contract:
 **Known false-positive modes:**
 - DOI-003 fires on legitimate DOIs that contain percent-encoded whitespace.
 - DOI-005 fires on arXiv IDs with a wrong `--current-year` setting.
+- DOI-011 fires on an article that a journal publishes online late in the
+  year under next year's issue date: a correct `year = {2028}` is reported
+  until the end of 2027. Pass `--current-year 2028` or `--disable DOI-011`.
 - DOI-015 fires on BibTeX `eprint` fields that are not actually arXiv IDs
   but inherit `archiveprefix` from a previous entry. Pass `--disable
   DOI-015` or set `archiveprefix` on each entry.
@@ -102,6 +111,13 @@ user's guide. **No reference implementation of any DOI, arXiv, ORCID, ISBN,
 or BibTeX validator was read, vendored, or mirrored.** This is an
 independent implementation and is not affiliated with or endorsed by the
 authors of any such tool.
+
+## Changes
+
+- **0.1.1** - Without `--current-year`, the current year now comes from the
+  system clock. `Options()` and `validate_arxiv_id()` use the same default.
+  In 0.1.0 it was always 2026, so from 1 January 2027 correct 2027 citations
+  would have been reported as being in the future.
 
 ## License
 

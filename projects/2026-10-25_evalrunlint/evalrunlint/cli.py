@@ -14,7 +14,7 @@ from typing import Optional, Sequence, TextIO
 from . import __version__
 from .report import write_json, write_text
 from .scanner import scan_paths
-from .types import Options
+from .types import Options, this_year
 from .verdict import exit_code
 
 
@@ -57,9 +57,9 @@ def _parse_argv(argv: Sequence[str]) -> argparse.Namespace:
         help="run only the given rule (repeatable)",
     )
     p.add_argument(
-        "--current-year", type=int, default=2026, metavar="YEAR",
+        "--current-year", type=int, default=None, metavar="YEAR",
         help="treat YEAR as 'current year' for future-date rules"
-             " (default 2026)",
+             " (default: the current year, from the system clock)",
     )
     return p.parse_args(list(argv))
 
@@ -77,7 +77,8 @@ def main(
         include_info=args.include_info,
         disabled=tuple(args.disable),
         only=tuple(args.only),
-        current_year=args.current_year,
+        current_year=(this_year() if args.current_year is None
+                      else args.current_year),
     )
     result = scan_paths(args.paths, options)
     if args.json:

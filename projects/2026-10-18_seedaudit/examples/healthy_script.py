@@ -1,5 +1,5 @@
-"""A healthy script: every RNG call is either in a scope that saw a
-seeding call, or explicitly carries a seed/random_state kwarg.
+"""A healthy script: every RNG call either runs after its own library was
+seeded, or explicitly carries a seed/random_state kwarg.
 """
 
 import random

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "seedaudit"
-version = "0.1.0"
+version = "0.2.0"
 description = "AST-based linter for Python code: flags RNG calls that run without a seeding call in scope."
 readme = "README.md"
 license = { file = "LICENSE" }

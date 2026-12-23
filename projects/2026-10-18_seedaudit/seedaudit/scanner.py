@@ -16,12 +16,12 @@ def _is_python(name: str) -> bool:
 
 
 def scan_text(content: str, path: str, options: Options) -> ScanResult:
-    result = analyze(content, path)
+    result = analyze(content, path, dict(options.seeding_calls))
     if result.syntax_error is not None:
         return ScanResult(
             findings=[Finding(
                 rule_id="SEED-000",
-                severity=Severity.MEDIUM,
+                severity=Severity.HIGH,
                 message="cannot parse Python source: " + result.syntax_error,
                 subject=path,
                 line=0,
@@ -29,7 +29,7 @@ def scan_text(content: str, path: str, options: Options) -> ScanResult:
             )],
             files_scanned=0,
             calls_scanned=0,
-            verdict=Verdict.UNKNOWN,
+            verdict=Verdict.UNHEALTHY,
             error=result.syntax_error,
         )
     findings = run_all(result, path, options)
@@ -44,7 +44,7 @@ def scan_text(content: str, path: str, options: Options) -> ScanResult:
 
 def scan_file(path: str, options: Options) -> ScanResult:
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
+        with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
             content = f.read()
     except OSError as e:
         return ScanResult(

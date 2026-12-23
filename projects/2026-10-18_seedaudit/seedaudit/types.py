@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import List, Optional, Tuple
+from typing import FrozenSet, List, Optional, Tuple
 
 
 class Severity(str, Enum):
@@ -70,6 +70,8 @@ class Options:
     include_info: bool = False
     disabled: Tuple[str, ...] = ()
     only: Tuple[str, ...] = ()
+    # (dotted path, families it seeds) for each --seeding-call.
+    seeding_calls: Tuple[Tuple[str, FrozenSet[str]], ...] = ()
 
     def rule_enabled(self, rule_id: str) -> bool:
         if self.only and rule_id not in self.only:

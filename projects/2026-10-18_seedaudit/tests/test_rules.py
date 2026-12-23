@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import unittest
 
 from seedaudit.rules import REGISTRY
@@ -10,9 +11,18 @@ from seedaudit.types import Options
 from tests.support import rule_ids, scan_string
 
 
+EXAMPLES = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "examples")
+
+
+def _scan_example(name):
+    with open(os.path.join(EXAMPLES, name), encoding="utf-8") as f:
+        return scan_string(f.read(), options=Options(include_info=True))
+
+
 class RuleFiringTests(unittest.TestCase):
-    def test_registry_has_eight_rules(self):
-        self.assertEqual(len(REGISTRY), 8)
+    def test_registry_has_nine_rules(self):
+        self.assertEqual(len(REGISTRY), 9)
 
     def test_every_rule_has_prefix_and_citation(self):
         for r in REGISTRY:
@@ -87,7 +97,7 @@ class RuleFiringTests(unittest.TestCase):
         ids = rule_ids(scan_string(
             "from sklearn.model_selection import StratifiedGroupKFold\n"
             "def f():\n"
-            "    return StratifiedGroupKFold(n_splits=5)\n"
+            "    return StratifiedGroupKFold(n_splits=5, shuffle=True)\n"
         ))
         self.assertIn("SEED-005", ids)
 
@@ -233,6 +243,38 @@ class RuleFiringTests(unittest.TestCase):
             "    return np.random.rand(3)\n"
         ))
         self.assertIn("SEED-002", ids)
+
+    def test_seed_009_fires_after_a_global_numpy_seed(self):
+        ids = rule_ids(scan_string(
+            "import numpy as np\n"
+            "from sklearn.model_selection import train_test_split\n"
+            "np.random.seed(0)\n"
+            "train_test_split(X, y)\n"
+        ))
+        self.assertEqual(ids, ("SEED-009",))
+
+    def test_every_finding_has_the_severity_of_its_rule(self):
+        severity = {r.id: r.severity for r in REGISTRY}
+        for name in sorted(os.listdir(EXAMPLES)):
+            for f in _scan_example(name):
+                self.assertEqual(f.severity, severity[f.rule_id], f.rule_id)
+
+
+class ExampleTests(unittest.TestCase):
+    """Each example shows what its first lines say."""
+
+    def test_dirty_script(self):
+        ids = set(rule_ids(_scan_example("dirty_script.py")))
+        self.assertEqual(ids, {r.id for r in REGISTRY} - {"SEED-007"})
+
+    def test_seed_declared_but_unused(self):
+        ids = rule_ids(_scan_example("seed_declared_but_unused.py"))
+        self.assertEqual(ids, ("SEED-007",))
+
+    def test_healthy_examples(self):
+        for name in ("healthy_script.py", "main_guard.py",
+                     "generator_api.py"):
+            self.assertEqual(rule_ids(_scan_example(name)), (), name)
 
 
 if __name__ == "__main__":

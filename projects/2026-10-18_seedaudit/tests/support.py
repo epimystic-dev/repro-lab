@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import os
 import tempfile
+import unittest
 from typing import Iterable, Optional, Sequence, Tuple
 
 from seedaudit.analyzer import analyze
@@ -36,7 +37,10 @@ def scan_string(
 def write_temp(
     content: str, name: str = "sample.py",
 ) -> Tuple[str, str]:
-    d = tempfile.mkdtemp(prefix="seedaudit_")
+    # The folder goes when the tests of the calling module are done.
+    tmp = tempfile.TemporaryDirectory(prefix="seedaudit_")
+    unittest.addModuleCleanup(tmp.cleanup)
+    d = tmp.name
     p = os.path.join(d, name)
     with open(p, "w", encoding="utf-8") as f:
         f.write(content)

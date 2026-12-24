@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "blankcheck"
+version = "0.1.0"
+description = "Says what the averages in a results table did with the empty cells and the zeros."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+dependencies = []
+keywords = ["missing values", "averages", "results table", "csv", "linter", "reproducibility"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Software Development :: Quality Assurance",
+]
+
+[project.scripts]
+blankcheck = "blankcheck.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["blankcheck*"]
+exclude = ["tests*", "examples*"]

@@ -1,0 +1,7 @@
+,precision,recall,f1-score,support
+cat,0.50,1.00,0.67,2
+dog,0.00,0.00,0.00,0
+fox,1.00,0.67,0.80,3
+accuracy,0.80,0.80,0.80,5
+macro avg,0.50,0.56,0.49,5
+weighted avg,0.80,0.80,0.75,5

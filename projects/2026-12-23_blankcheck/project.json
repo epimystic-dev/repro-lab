@@ -1,0 +1,13 @@
+{
+  "name": "blankcheck",
+  "slug": "2026-12-23_blankcheck",
+  "kind": "linter",
+  "one_liner": "Says what the averages in a CSV, TSV or JSON Lines results table did with the empty cells and the zeros, and whether the order of two averages holds on the cells they share.",
+  "problem": "A results table has cells without a number, and the average printed with it does not say what happened to them. The same table gives different averages, and sometimes a different order, depending on whether the gaps were left out or counted as 0. Spreadsheets do either, depending on how the formula is written, and there is no agreed sign for 'no number': a hyphen means nil in some official statistics and 'not applicable' in others. blankcheck recomputes each printed mean, median, total or rate with the gaps left out, with the gaps counted as 0 and in a few less usual ways, names the way that gives the printed number, and shows how far the others would move it. It also reports when the order of two averages turns around on the cells both have, and when a number is probably a mark for 'no number', such as -999 or a recall of 0 for a class without examples. It never guesses why a cell is empty and never fills one. Zero network, zero third-party dependencies.",
+  "language": "python",
+  "test_cmd": "python -m unittest discover -s tests",
+  "build_cmd": "python -m pip install -e .",
+  "deps": [],
+  "license": "MIT",
+  "clean_room": "The arithmetic, the rules and the word lists are this lab's own. The questions they ask are derived from the DIYAN Sciences, used with the author's permission; see DERIVATION.md. Public standards and one paper are cited for context. No code of another tool was read."
+}

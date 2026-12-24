@@ -1,0 +1,5 @@
+{
+  "blankcheck": 1,
+  "marks": {"<null>": "unknown"},
+  "reasons": {"timeout": "counts-as-zero", "skipped": "does-not-apply"}
+}

@@ -36,6 +36,7 @@ Each folder has its own README, tests and LICENSE; click through for install and
 | [seedaudit](projects/2026-10-18_seedaudit/) | AST-based linter for Python code: flags RNG calls that run without a seeding call in scope. | linter |
 | [evalrunlint](projects/2026-10-25_evalrunlint/) | Offline comparability linter for evaluation-harness result files (lm-eval-harness, EvalPlus, LightEval) - unpinned models, missing seeds, partial runs, silent-drop sampling, and more. | linter |
 | [nbexport](projects/2026-10-25_nbexport/) | Lint Jupyter notebooks for execution-order defects and emit a .py script in linear or recorded execution order. | cli |
+| [blankcheck](projects/2026-12-23_blankcheck/) | Says what the averages in a CSV, TSV or JSON Lines results table did with the empty cells and the zeros, and whether the order of two averages holds on the cells they share. | linter |
 
 *The radar publishes every Monday; artifacts land across the week.*
 

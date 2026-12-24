@@ -1,6 +1,6 @@
 """Rule registry for doicheck.
 
-Fifteen rules spanning identifier format/checksum validation and BibTeX
+Eighteen rules spanning identifier format/checksum validation and BibTeX
 hygiene. Every rule cites the public spec it implements. Rule IDs use the
 ``DOI-`` prefix. The lab-wide shared surface exposes this list as
 ``ALL_RULES``.
@@ -14,10 +14,20 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
-from .bibtex import BibEntry, REQUIRED_FIELDS, parse_bibtex
+from .bibtex import (
+    BibEntry,
+    REQUIRED_FIELDS,
+    available_fields,
+    fold_key,
+    index_keys,
+    is_bibliography,
+    parse_bibtex,
+)
+from .extract import Token, find_arxiv_ids, find_dois, find_isbns, find_orcids
 from .identifiers import (
+    ValidationResult,
     validate_arxiv_id,
     validate_doi,
     validate_isbn,
@@ -42,131 +52,132 @@ class Rule:
 
 
 # ---------------------------------------------------------------------------
-# Identifier rules - fire on standalone identifier lines or on BibTeX
-# fields that carry an identifier.
+# Identifier rules - fire on identifiers in the text of a line.
 # ---------------------------------------------------------------------------
 
-_DOI_LINE_RE = re.compile(r"\b\d+\.\d+(?:\.\d+)*/[^\s\"'{}<>]+")
-_ARXIV_LINE_RE = re.compile(
-    r"\barXiv:\s*([a-z\-\.]+/\d{7}(?:v\d+)?|\d{4}\.\d{4,5}(?:v\d+)?)",
-    re.IGNORECASE,
-)
-_ORCID_LINE_RE = re.compile(
-    r"(?:https?://orcid\.org/|orcid\.org/|\bORCID[:\s]+)"
-    r"(\d{4}-\d{4}-\d{4}-\d{3}[\dX])",
-    re.IGNORECASE,
-)
-_ISBN_LINE_RE = re.compile(
-    r"\bISBN(?:-1[03])?[:\s]+([\dXx\- ]{10,20})"
-)
+def _tokens(
+    ctx: dict, find: Callable[[str], Iterator[Token]]
+) -> Iterator[Tuple[int, Token]]:
+    """Yield (line number, token) for the identifiers in the text.
+
+    A token inside a field that DOI-015 judges is left to DOI-015, so that
+    one defect gives one finding.
+    """
+    for lineno, line in ctx["lines"]:
+        for token in find(line):
+            if not any(token.written in value
+                       for value in ctx["judged_lines"].get(lineno, ())):
+                yield lineno, token
+
+
+def _is_future(r: ValidationResult) -> bool:
+    return r.reason in ("future-year", "future-month")
 
 
 def _check_doi_lines(ctx: dict, options: Options) -> List[Finding]:
     findings: List[Finding] = []
-    for lineno, line in ctx["lines"]:
-        for m in _DOI_LINE_RE.finditer(line):
-            cand = m.group(0)
-            r = validate_doi(cand)
-            if r.ok:
-                continue
-            sev = Severity.HIGH
-            rule_id = {
-                "no-slash": "DOI-002",
-                "empty-suffix": "DOI-002",
-                "bad-prefix": "DOI-001",
-                "forbidden-char": "DOI-003",
-            }.get(r.reason, "DOI-003")
-            if r.reason == "forbidden-char":
-                sev = Severity.MEDIUM
-            findings.append(Finding(
-                rule_id=rule_id,
-                severity=sev,
-                message=r.detail,
-                subject=cand,
-                line=lineno,
-                path=ctx["path"],
-                hint="See the DOI Handbook section 2.5.1.",
-                citation="DOI Handbook (handbook.doi.org) 2.5.1",
-            ))
+    for lineno, token in _tokens(ctx, find_dois):
+        r = validate_doi(token.text)
+        if r.ok:
+            continue
+        sev = Severity.HIGH
+        rule_id = {
+            "no-slash": "DOI-002",
+            "empty-suffix": "DOI-002",
+            "bad-prefix": "DOI-001",
+            "forbidden-char": "DOI-003",
+        }.get(r.reason, "DOI-003")
+        if r.reason == "forbidden-char":
+            sev = Severity.MEDIUM
+        elif not token.marked:
+            continue  # Nothing in the text says that this is a DOI.
+        if rule_id == "DOI-002" and token.elided:
+            continue  # The author left the suffix out on purpose.
+        findings.append(Finding(
+            rule_id=rule_id,
+            severity=sev,
+            message=r.detail,
+            subject=token.text,
+            line=lineno,
+            path=ctx["path"],
+            hint="See the DOI Handbook section 2.5.1.",
+            citation="DOI Handbook (handbook.doi.org) 2.5.1",
+        ))
     return findings
 
 
 def _check_arxiv_lines(ctx: dict, options: Options) -> List[Finding]:
     findings: List[Finding] = []
-    for lineno, line in ctx["lines"]:
-        for m in _ARXIV_LINE_RE.finditer(line):
-            cand = m.group(1)
-            r = validate_arxiv_id(cand, current_year=options.current_year)
-            if r.ok:
-                continue
-            if r.reason == "future-year":
-                rule_id = "DOI-005"
-                sev = Severity.MEDIUM
-            else:
-                rule_id = "DOI-004"
-                sev = Severity.HIGH
-            findings.append(Finding(
-                rule_id=rule_id,
-                severity=sev,
-                message=r.detail,
-                subject=cand,
-                line=lineno,
-                path=ctx["path"],
-                hint="See info.arxiv.org/help/arxiv_identifier.html.",
-                citation="arXiv identifier scheme (info.arxiv.org)",
-            ))
+    for lineno, token in _tokens(ctx, find_arxiv_ids):
+        r = validate_arxiv_id(
+            token.text, options.current_year, options.current_month,
+        )
+        if r.ok or token.elided:
+            continue
+        if _is_future(r):
+            rule_id = "DOI-005"
+            sev = Severity.MEDIUM
+        else:
+            rule_id = "DOI-004"
+            sev = Severity.HIGH
+        findings.append(Finding(
+            rule_id=rule_id,
+            severity=sev,
+            message=r.detail,
+            subject=token.text,
+            line=lineno,
+            path=ctx["path"],
+            hint="See info.arxiv.org/help/arxiv_identifier.html.",
+            citation="arXiv identifier scheme (info.arxiv.org)",
+        ))
     return findings
 
 
 def _check_orcid_lines(ctx: dict, options: Options) -> List[Finding]:
     findings: List[Finding] = []
-    for lineno, line in ctx["lines"]:
-        for m in _ORCID_LINE_RE.finditer(line):
-            cand = m.group(1)
-            r = validate_orcid(cand)
-            if r.ok:
-                continue
-            rule_id = "DOI-007" if r.reason == "bad-shape" else "DOI-006"
-            findings.append(Finding(
-                rule_id=rule_id,
-                severity=Severity.HIGH,
-                message=r.detail,
-                subject=cand,
-                line=lineno,
-                path=ctx["path"],
-                hint="ORCID uses ISO 7064 Mod 11,2 for the final character.",
-                citation="support.orcid.org (ISO 7064 Mod 11,2)",
-            ))
+    for lineno, token in _tokens(ctx, find_orcids):
+        r = validate_orcid(token.text)
+        if r.ok:
+            continue
+        rule_id = "DOI-007" if r.reason == "bad-shape" else "DOI-006"
+        findings.append(Finding(
+            rule_id=rule_id,
+            severity=Severity.HIGH,
+            message=r.detail,
+            subject=token.text,
+            line=lineno,
+            path=ctx["path"],
+            hint="ORCID uses ISO 7064 Mod 11,2 for the final character.",
+            citation="support.orcid.org (ISO 7064 Mod 11,2)",
+        ))
     return findings
 
 
 def _check_isbn_lines(ctx: dict, options: Options) -> List[Finding]:
     findings: List[Finding] = []
-    for lineno, line in ctx["lines"]:
-        for m in _ISBN_LINE_RE.finditer(line):
-            cand = m.group(1).strip()
-            r = validate_isbn(cand)
-            if r.ok:
-                continue
-            if r.reason in ("bad-length",):
-                continue  # Not an ISBN; fall through quietly.
-            if "isbn10" in r.reason:
-                rule_id = "DOI-008"
-            elif "isbn13" in r.reason:
-                rule_id = "DOI-009"
-            else:
-                rule_id = "DOI-008"
-            findings.append(Finding(
-                rule_id=rule_id,
-                severity=Severity.HIGH,
-                message=r.detail,
-                subject=cand,
-                line=lineno,
-                path=ctx["path"],
-                hint="ISBN-10 uses mod-11; ISBN-13 uses mod-10 with"
-                     " alternating weights 1 and 3.",
-                citation="ISO 2108 (ISBN) summary at isbn-international.org",
-            ))
+    for lineno, token in _tokens(ctx, find_isbns):
+        r = validate_isbn(token.text)
+        if r.ok:
+            continue
+        if r.reason in ("bad-length",):
+            continue  # Not an ISBN; fall through quietly.
+        if "isbn10" in r.reason:
+            rule_id = "DOI-008"
+        elif "isbn13" in r.reason:
+            rule_id = "DOI-009"
+        else:
+            rule_id = "DOI-008"
+        findings.append(Finding(
+            rule_id=rule_id,
+            severity=Severity.HIGH,
+            message=r.detail,
+            subject=token.text,
+            line=lineno,
+            path=ctx["path"],
+            hint="ISBN-10 uses mod-11; ISBN-13 uses mod-10 with"
+                 " alternating weights 1 and 3.",
+            citation="ISO 2108 (ISBN) summary at isbn-international.org",
+        ))
     return findings
 
 
@@ -174,14 +185,23 @@ def _check_isbn_lines(ctx: dict, options: Options) -> List[Finding]:
 # BibTeX hygiene rules.
 # ---------------------------------------------------------------------------
 
+def _parent_of(ctx: dict, e: BibEntry) -> Optional[BibEntry]:
+    """The entry that ``crossref`` names, in this file or another one."""
+    key = fold_key(e.fields.get("crossref", "").strip())
+    return ctx["own_keys"].get(key) or ctx["all_keys"].get(key)
+
+
 def _check_required_fields(ctx: dict, options: Options) -> List[Finding]:
     findings: List[Finding] = []
     for e in ctx["entries"]:
         req = REQUIRED_FIELDS.get(e.entry_type)
         if req is None:
             continue
+        parent = _parent_of(ctx, e)
+        present = (e.fields if parent is None or parent is e
+                   else available_fields(e, parent))
         for group in req:
-            if not any(f in e.fields for f in group):
+            if not any(f in present for f in group):
                 findings.append(Finding(
                     rule_id="DOI-010",
                     severity=Severity.MEDIUM,
@@ -203,31 +223,38 @@ def _check_required_fields(ctx: dict, options: Options) -> List[Finding]:
 def _check_future_year(ctx: dict, options: Options) -> List[Finding]:
     findings: List[Finding] = []
     for e in ctx["entries"]:
-        y = e.fields.get("year", "").strip()
-        if not y:
-            continue
-        try:
-            yr = int(y)
-        except ValueError:
-            # Not numeric; let other rules handle shape.
-            continue
-        if yr > options.current_year:
+        for name in ("year", "date"):
+            value = e.fields.get(name, "").strip()
+            if name == "date":
+                # biblatex dates are YYYY, YYYY-MM or YYYY-MM-DD, or a range.
+                m = re.match(r"[0-9]{4}", value)
+                digits = m.group(0) if m else ""
+            else:
+                digits = value
+            try:
+                yr = int(digits)
+            except ValueError:
+                # Not numeric; let other rules handle shape.
+                continue
+            if yr <= options.current_year:
+                continue
             findings.append(Finding(
                 rule_id="DOI-011",
                 severity=Severity.MEDIUM,
                 message=(
-                    "@" + e.entry_type + "{" + e.key + "} year " + y
-                    + " is in the future (current year "
+                    "@" + e.entry_type + "{" + e.key + "} " + name + " "
+                    + value + " is in the future (current year "
                     + str(options.current_year) + ")"
                 ),
                 subject=e.key,
-                line=e.field_lines.get("year", e.line),
+                line=e.field_lines.get(name, e.line),
                 path=ctx["path"],
                 hint="A future year typically indicates a hallucinated or"
                      " uncorrected citation.",
                 citation="Internal consistency; see 2026 citation-hallucination"
                          " studies (CheckIfExist arXiv 2602.15871)",
             ))
+            break  # year and date say the same thing.
     return findings
 
 
@@ -270,12 +297,79 @@ def _check_duplicate_keys(ctx: dict, options: Options) -> List[Finding]:
                 subject=e.key,
                 line=e.line,
                 path=ctx["path"],
-                hint="Only the last entry with a duplicate key is used by"
-                     " LaTeX; renames the duplicates.",
-                citation="BibTeX user's guide",
+                hint="BibTeX keeps the first entry with a key and skips the"
+                     " others; rename the duplicates.",
+                citation="BibTeX, \"Repeated entry\" message",
             ))
         else:
             seen[e.key] = e.line
+    return findings
+
+
+def _check_keys_by_case(ctx: dict, options: Options) -> List[Finding]:
+    findings: List[Finding] = []
+    seen: set = set()
+    for e in ctx["entries"]:
+        if not e.key or e.key in seen:
+            continue  # An exact repetition is DOI-013.
+        seen.add(e.key)
+        first = ctx["own_keys"][fold_key(e.key)]
+        if first.key != e.key:
+            findings.append(Finding(
+                rule_id="DOI-017",
+                severity=Severity.MEDIUM,
+                message=(
+                    "BibTeX cite key '" + e.key + "' differs only in letter"
+                    " case from '" + first.key + "' at line "
+                    + str(first.line)
+                ),
+                subject=e.key,
+                line=e.line,
+                path=ctx["path"],
+                hint="BibTeX treats the two as one key and skips the second"
+                     " entry; biber treats them as two. Rename one.",
+                citation="biber manual, change in 0.9.6",
+            ))
+    return findings
+
+
+def _check_crossref(ctx: dict, options: Options) -> List[Finding]:
+    """DOI-016 and DOI-018: the entry that ``crossref`` names."""
+    findings: List[Finding] = []
+    position = {id(e): i for i, e in enumerate(ctx["entries"])}
+    for i, e in enumerate(ctx["entries"]):
+        target = e.fields.get("crossref", "").strip()
+        if not target:
+            continue  # An empty value is DOI-012.
+        parent = _parent_of(ctx, e)
+        if parent is None:
+            rule_id, sev = "DOI-016", Severity.MEDIUM
+            problem = "names a key that is in none of the scanned files"
+            hint = ("Correct the key, or scan the file that holds the parent"
+                    " entry together with this one.")
+            citation = "BibTeX, \"bad cross reference\" message"
+        elif position.get(id(parent), i) < i:
+            rule_id, sev = "DOI-018", Severity.INFO
+            problem = ("names an entry that stands before this one (line "
+                       + str(parent.line) + ")")
+            hint = ("BibTeX needs the parent after its children; biber does"
+                    " not.")
+            citation = "BibTeX user's guide, cross-referencing"
+        else:
+            continue
+        findings.append(Finding(
+            rule_id=rule_id,
+            severity=sev,
+            message=(
+                "@" + e.entry_type + "{" + e.key + "} crossref '" + target
+                + "' " + problem
+            ),
+            subject=e.key + ".crossref",
+            line=e.field_lines.get("crossref", e.line),
+            path=ctx["path"],
+            hint=hint,
+            citation=citation,
+        ))
     return findings
 
 
@@ -309,66 +403,108 @@ def _check_unbalanced_braces(ctx: dict, options: Options) -> List[Finding]:
     return findings
 
 
+def _bare_value(e: BibEntry, name: str) -> str:
+    """The value of a field without further braces around the whole of it.
+
+    Some databases export every value in double braces. In "{a}{b}" the
+    first and the last brace do not belong together, so both stay.
+    """
+    value = e.fields.get(name, "")
+    closing: Dict[int, int] = {}
+    waiting: List[int] = []
+    for i, ch in enumerate(value):
+        if ch == "{":
+            waiting.append(i)
+        elif ch == "}" and waiting:
+            closing[waiting.pop()] = i
+    start, end = 0, len(value)
+    while True:
+        while start < end and value[start].isspace():
+            start += 1
+        while start < end and value[end - 1].isspace():
+            end -= 1
+        if closing.get(start) != end - 1:
+            return value[start:end]
+        start, end = start + 1, end - 1
+
+
+def _claims_arxiv(e: BibEntry) -> bool:
+    """Is the ``eprint`` value of ``e`` meant to be an arXiv number?
+
+    biblatex names the archive in ``eprinttype``, older files in
+    ``archiveprefix``. PubMed, JSTOR and others use the field as well.
+    """
+    archives = [_bare_value(e, name).lower()
+                for name in ("archiveprefix", "eprinttype")]
+    if any(archives):
+        return "arxiv" in archives
+    value = _bare_value(e, "eprint").lower()
+    if "://" in value and "arxiv.org" not in value:
+        return False  # A link to a copy somewhere else.
+    return "." in value or "/" in value
+
+
+def _judge_fields(
+    e: BibEntry, options: Options
+) -> List[Tuple[str, ValidationResult]]:
+    """Validate the identifier fields of ``e``: (field name, result).
+
+    A field that cannot be judged is left out: an ``eprint`` of another
+    archive, and an ``isbn`` whose length fits no ISBN.
+    """
+    judged: List[Tuple[str, ValidationResult]] = []
+    # A value of nothing but braces is judged too: DOI-012 does not see it.
+    if e.fields.get("doi", "").strip():
+        judged.append(("doi", validate_doi(_bare_value(e, "doi"))))
+    if e.fields.get("eprint", "").strip() and _claims_arxiv(e):
+        judged.append(("eprint", validate_arxiv_id(
+            _bare_value(e, "eprint"),
+            options.current_year, options.current_month,
+        )))
+    isbn = _bare_value(e, "isbn")
+    if isbn:
+        r = validate_isbn(isbn)
+        if r.reason != "bad-length":
+            judged.append(("isbn", r))
+    return judged
+
+
+# How DOI-015 reports each field: label, hint, citation.
+_FIELD_TEXTS = {
+    "doi": ("doi field", "See DOI Handbook 2.5.1.", "DOI Handbook 2.5.1"),
+    "eprint": ("eprint field (arXiv)",
+               "arXiv identifiers are YYMM.NNNN(N) since 2007-04.",
+               "arXiv identifier scheme"),
+    "isbn": ("isbn field", "ISBN-10 mod-11 or ISBN-13 mod-10 per ISO 2108.",
+             "ISO 2108"),
+}
+
+
 def _check_bibtex_identifiers(ctx: dict, options: Options) -> List[Finding]:
     """DOI-015: validate DOI / arXiv / ISBN values that appear INSIDE
-    BibTeX entry fields (doi=, eprint=, isbn=, archiveprefix=/eprint=).
+    BibTeX entry fields (doi=, eprint=, isbn=).
+
+    An arXiv number that is only too new is DOI-005, as in running text.
     """
     findings: List[Finding] = []
-    for e in ctx["entries"]:
-        doi = e.fields.get("doi", "").strip()
-        if doi:
-            r = validate_doi(doi)
-            if not r.ok:
-                findings.append(Finding(
-                    rule_id="DOI-015",
-                    severity=Severity.HIGH,
-                    message=(
-                        "@" + e.entry_type + "{" + e.key + "} doi field: "
-                        + r.detail
-                    ),
-                    subject=e.key + ".doi",
-                    line=e.field_lines.get("doi", e.line),
-                    path=ctx["path"],
-                    hint="See DOI Handbook 2.5.1.",
-                    citation="DOI Handbook 2.5.1",
-                ))
-        eprint = e.fields.get("eprint", "").strip()
-        archp = e.fields.get("archiveprefix", "").strip().lower()
-        if eprint and (archp == "arxiv" or not archp):
-            r = validate_arxiv_id(
-                eprint, current_year=options.current_year,
-            )
-            if not r.ok:
-                findings.append(Finding(
-                    rule_id="DOI-015",
-                    severity=Severity.HIGH,
-                    message=(
-                        "@" + e.entry_type + "{" + e.key
-                        + "} eprint field (arXiv): " + r.detail
-                    ),
-                    subject=e.key + ".eprint",
-                    line=e.field_lines.get("eprint", e.line),
-                    path=ctx["path"],
-                    hint="arXiv identifiers are YYMM.NNNN(N) since 2007-04.",
-                    citation="arXiv identifier scheme",
-                ))
-        isbn = e.fields.get("isbn", "").strip()
-        if isbn:
-            r = validate_isbn(isbn)
-            if not r.ok and r.reason != "bad-length":
-                findings.append(Finding(
-                    rule_id="DOI-015",
-                    severity=Severity.HIGH,
-                    message=(
-                        "@" + e.entry_type + "{" + e.key + "} isbn field: "
-                        + r.detail
-                    ),
-                    subject=e.key + ".isbn",
-                    line=e.field_lines.get("isbn", e.line),
-                    path=ctx["path"],
-                    hint="ISBN-10 mod-11 or ISBN-13 mod-10 per ISO 2108.",
-                    citation="ISO 2108",
-                ))
+    for e, name, r in ctx["judged"]:
+        if r.ok:
+            continue
+        future = _is_future(r)
+        label, hint, citation = _FIELD_TEXTS[name]
+        findings.append(Finding(
+            rule_id="DOI-005" if future else "DOI-015",
+            severity=Severity.MEDIUM if future else Severity.HIGH,
+            message=(
+                "@" + e.entry_type + "{" + e.key + "} " + label + ": "
+                + r.detail
+            ),
+            subject=e.key + "." + name,
+            line=e.field_lines.get(name, e.line),
+            path=ctx["path"],
+            hint=hint,
+            citation=citation,
+        ))
     return findings
 
 
@@ -379,7 +515,8 @@ def _check_bibtex_identifiers(ctx: dict, options: Options) -> List[Finding]:
 REGISTRY: List[Rule] = [
     Rule("DOI-001", Severity.HIGH,
          "Malformed DOI prefix",
-         "DOI prefix must match '10.<digits>[.<digits>...]'.",
+         "The part of a DOI before the first slash must match"
+         " '10.<digits>[.<digits>...]'.",
          "DOI Handbook 2.5.1",
          _check_doi_lines),
     Rule("DOI-002", Severity.HIGH,
@@ -395,13 +532,14 @@ REGISTRY: List[Rule] = [
     Rule("DOI-004", Severity.HIGH,
          "Malformed arXiv ID",
          "arXiv ID must match new-style YYMM.NNNN(N) or old-style"
-         " archive/subj-class/YYMMNNN.",
+         " archive.subj-class/YYMMNNN, with a possible month, digit count and"
+         " version.",
          "arXiv identifier scheme (info.arxiv.org)",
          _check_arxiv_lines),
     Rule("DOI-005", Severity.MEDIUM,
-         "arXiv ID has implausible or future date",
-         "YYMM in an arXiv ID must be a plausible past month and valid"
-         " for new-style (>= 2007-04).",
+         "arXiv ID is dated in the future",
+         "YYMM in an arXiv ID must not be later than the current month,"
+         " in text and in an eprint field.",
          "arXiv identifier scheme",
          _check_arxiv_lines),
     Rule("DOI-006", Severity.HIGH,
@@ -426,13 +564,15 @@ REGISTRY: List[Rule] = [
          _check_isbn_lines),
     Rule("DOI-010", Severity.MEDIUM,
          "BibTeX entry missing a required field",
-         "BibTeX entries carry a required-field list per type.",
-         "BibTeX user's guide",
+         "BibTeX entries carry a required-field list per type. The biblatex"
+         " names date, journaltitle and institution count, and so do fields"
+         " inherited through crossref.",
+         "BibTeX user's guide, biblatex manual",
          _check_required_fields),
     Rule("DOI-011", Severity.MEDIUM,
          "BibTeX entry year is in the future",
-         "A BibTeX year > current year indicates a hallucinated or"
-         " uncorrected citation.",
+         "A year or date later than the current year indicates a"
+         " hallucinated or uncorrected citation.",
          "2026 citation-hallucination studies",
          _check_future_year),
     Rule("DOI-012", Severity.MEDIUM,
@@ -442,8 +582,8 @@ REGISTRY: List[Rule] = [
          _check_empty_values),
     Rule("DOI-013", Severity.HIGH,
          "Duplicate BibTeX cite key",
-         "LaTeX silently uses only the last entry with a duplicate key.",
-         "BibTeX user's guide",
+         "BibTeX keeps the first entry with a key and skips the others.",
+         "BibTeX, \"Repeated entry\" message",
          _check_duplicate_keys),
     Rule("DOI-014", Severity.MEDIUM,
          "BibTeX field has unbalanced braces",
@@ -456,6 +596,22 @@ REGISTRY: List[Rule] = [
          " entries against the identifier rules above.",
          "DOI Handbook, arXiv scheme, ISO 2108",
          _check_bibtex_identifiers),
+    Rule("DOI-016", Severity.MEDIUM,
+         "crossref names an unknown key",
+         "The entry that crossref names must be in one of the scanned files.",
+         "BibTeX, \"bad cross reference\" message",
+         _check_crossref),
+    Rule("DOI-017", Severity.MEDIUM,
+         "Two cite keys differ only in letter case",
+         "BibTeX treats the two as one key, biber as two.",
+         "biber manual, change in 0.9.6",
+         _check_keys_by_case),
+    Rule("DOI-018", Severity.INFO,
+         "crossref parent stands before its child",
+         "BibTeX needs the parent after the entries that refer to it;"
+         " biber does not.",
+         "BibTeX user's guide, cross-referencing",
+         _check_crossref),
 ]
 
 
@@ -475,22 +631,43 @@ def _run_check_once(
 
 
 def run_all(
-    text: str, path: str, options: Options
+    text: str,
+    path: str,
+    options: Options,
+    entries: Optional[Sequence[BibEntry]] = None,
+    all_keys: Optional[Dict[str, BibEntry]] = None,
 ) -> List[Finding]:
     """Run every enabled rule over the file content ``text``.
+
+    ``entries`` are the BibTeX entries of ``text`` if the caller has parsed
+    them already. ``all_keys`` is the key index of all files in the scan,
+    for ``crossref`` to a parent in another file.
 
     The context dict carries both the raw lines (for line-based identifier
     rules) and the parsed BibTeX entries (for BibTeX rules). Each rule is
     pure.
     """
-    # Lazy-build the lines once per file.
-    lines = [(i + 1, line) for i, line in enumerate(text.splitlines())]
-    entries = parse_bibtex(text) if "@" in text else []
+    # Lazy-build the lines once per file. Only "\n" separates lines, as in
+    # the BibTeX parser: the two have to agree on the line numbers.
+    lines = [(i + 1, line) for i, line in enumerate(text.split("\n"))]
+    if entries is None:
+        entries = (parse_bibtex(text, is_bibliography(path))
+                   if "@" in text else [])
+    judged = [(e, name, r) for e in entries
+              for name, r in _judge_fields(e, options)]
+    judged_lines: Dict[int, List[str]] = {}
+    for e, name, _r in judged:
+        for n in range(e.field_lines[name], e.field_end_lines[name] + 1):
+            judged_lines.setdefault(n, []).append(e.fields[name])
     ctx = {
         "path": path,
         "text": text,
         "lines": lines,
         "entries": entries,
+        "own_keys": index_keys(entries),
+        "all_keys": all_keys or {},
+        "judged": judged,
+        "judged_lines": judged_lines,
     }
     # Deduplicate by rule function identity - several rule IDs share the
     # same check callable (e.g. DOI-001..003 all come from _check_doi_lines)

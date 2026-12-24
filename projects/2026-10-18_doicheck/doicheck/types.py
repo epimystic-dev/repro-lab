@@ -71,9 +71,17 @@ class ScanResult:
         }
 
 
-def this_year() -> int:
-    """The year on the clock of the machine running the scan."""
-    return datetime.date.today().year
+def current_date(
+    year: Optional[int] = None, month: Optional[int] = None
+) -> Tuple[int, int]:
+    """Year and month to compare with, from the system clock by default.
+
+    A year without a month counts as December of that year.
+    """
+    if year is None:
+        today = datetime.date.today()
+        return today.year, today.month if month is None else month
+    return year, 12 if month is None else month
 
 
 @dataclass(frozen=True)
@@ -84,7 +92,13 @@ class Options:
     include_info: bool = False
     disabled: Tuple[str, ...] = ()
     only: Tuple[str, ...] = ()
-    current_year: int = field(default_factory=this_year)
+    current_year: Optional[int] = None
+    current_month: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        year, month = current_date(self.current_year, self.current_month)
+        object.__setattr__(self, "current_year", year)
+        object.__setattr__(self, "current_month", month)
 
     def rule_enabled(self, rule_id: str) -> bool:
         if self.only and rule_id not in self.only:
@@ -100,5 +114,5 @@ __all__ = [
     "Finding",
     "ScanResult",
     "Options",
-    "this_year",
+    "current_date",
 ]

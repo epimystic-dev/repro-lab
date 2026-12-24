@@ -3,14 +3,15 @@
 Validates DOI, arXiv, ORCID, and ISBN identifiers against their public
 format and checksum rules, and lints BibTeX entries for the shape defects
 that cause reproducibility failures at the citation layer (missing required
-fields, future years, empty-valued fields, duplicate keys, unbalanced braces).
+fields, future years, empty-valued fields, duplicate keys, broken
+cross-references, unbalanced braces).
 
 Zero network. Zero third-party dependencies. Python 3.9+.
 """
 
 from __future__ import annotations
 
-__version__ = "0.1.1"
+__version__ = "0.2.0"
 
 from .rules import REGISTRY, Check, Rule
 from .types import Finding, Options, ScanResult, Severity, Verdict

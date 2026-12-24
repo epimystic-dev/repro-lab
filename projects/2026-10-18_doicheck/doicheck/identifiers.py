@@ -40,7 +40,7 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
-from .types import this_year
+from .types import current_date
 
 
 @dataclass(frozen=True)
@@ -66,12 +66,12 @@ class ValidationResult:
 # The suffix starts after the first slash and runs to the end of the DOI
 # string; per the DOI Handbook section 2.5.1 it may contain any printable
 # character except whitespace.
-_DOI_PREFIX_RE = re.compile(r"^10\.\d+(?:\.[A-Za-z0-9]+)*$")
+_DOI_PREFIX_RE = re.compile(r"^10\.\d+(?:\.[A-Za-z0-9]+)*$", re.ASCII)
 # Characters that must NOT appear in a DOI. The handbook requires the
 # suffix to contain only printable, non-whitespace characters: this covers
 # C0 controls and space (0x00-0x20), DEL (0x7F), and the C1 control range
 # (0x80-0x9F). Printable non-ASCII characters remain allowed.
-_DOI_FORBIDDEN_RE = re.compile(r"[\x00-\x20\x7f-\x9f]")
+_DOI_FORBIDDEN_RE = re.compile(r"[\x00-\x20\x7f-\x9f]", re.ASCII)
 
 
 def validate_doi(s: str) -> ValidationResult:
@@ -112,12 +112,17 @@ def validate_doi(s: str) -> ValidationResult:
 # New-style arXiv: YYMM.NNNN or YYMM.NNNNN, optional vN version suffix.
 # info.arxiv.org/help/arxiv_identifier.html specifies 4-digit NNNN before
 # 2015-01 and 5-digit NNNNN from 2015-01 onward; we accept both.
-_ARXIV_NEW_RE = re.compile(r"^(\d{2})(\d{2})\.(\d{4,5})(v\d+)?$")
+_ARXIV_NEW_RE = re.compile(
+    r"^(\d{2})(\d{2})\.(\d{4,5})(v\d+)?$", re.ASCII,
+)
 
-# Old-style arXiv: archive/subj-class/YYMMNNN (3-digit NNN). Archives can
-# contain letters, dots, and hyphens (e.g. "math.AG", "cond-mat.stat-mech").
+# Old-style arXiv: archive.subj-class/YYMMNNN (3-digit NNN), for example
+# "hep-th/9901001" or "math.AG/0601001". Archive names are lower-case letters
+# and hyphens. The cond-mat and physics archives keep their subject class in
+# the metadata, so "cond-mat.stat-mech/0601001" is not a valid number.
 _ARXIV_OLD_RE = re.compile(
-    r"^([a-z][a-z\-]+(?:\.[A-Z]{2})?)/(\d{2})(\d{2})(\d{3})(v\d+)?$"
+    r"^([a-z][a-z\-]+(?:\.[A-Z]{2})?)/(\d{2})(\d{2})(\d{3})(v\d+)?$",
+    re.ASCII,
 )
 
 
@@ -140,7 +145,7 @@ def _check_arxiv_version(ver: Optional[str]) -> Optional[ValidationResult]:
             "arXiv version suffix '" + ver
             + "' has a leading zero; versions are numbered without padding",
         )
-    if int(digits) == 0:
+    if digits == "0":
         return ValidationResult(
             False, "bad-version",
             "arXiv version suffix 'v0' is not valid;"
@@ -150,14 +155,18 @@ def _check_arxiv_version(ver: Optional[str]) -> Optional[ValidationResult]:
 
 
 def validate_arxiv_id(
-    s: str, current_year: Optional[int] = None
+    s: str,
+    current_year: Optional[int] = None,
+    current_month: Optional[int] = None,
 ) -> ValidationResult:
     """Check that ``s`` is a well-formed arXiv identifier.
 
+    A number later than the current month is refused. The month comes from
+    the system clock; with only ``current_year`` it counts as December.
+
     Does NOT check that the paper exists.
     """
-    if current_year is None:
-        current_year = this_year()
+    current_year, current_month = current_date(current_year, current_month)
     if not isinstance(s, str) or not s:
         return ValidationResult(False, "empty", "empty arXiv ID")
     s = s.strip()
@@ -174,13 +183,6 @@ def validate_arxiv_id(
                 "arXiv ID month " + mm + " is not 01-12",
             )
         year = 2000 + int(yy)
-        if year > current_year:
-            return ValidationResult(
-                False, "future-year",
-                "arXiv ID year " + str(year)
-                + " is in the future (current year "
-                + str(current_year) + ")",
-            )
         if year < 2007 or (year == 2007 and month < 4):
             return ValidationResult(
                 False, "pre-2007-new-style",
@@ -205,6 +207,22 @@ def validate_arxiv_id(
         bad_ver = _check_arxiv_version(ver)
         if bad_ver is not None:
             return bad_ver
+        # The date comes last: a number with a wrong shape is wrong on
+        # every date.
+        if year > current_year:
+            return ValidationResult(
+                False, "future-year",
+                "arXiv ID year " + str(year)
+                + " is in the future (current year "
+                + str(current_year) + ")",
+            )
+        if year == current_year and month > current_month:
+            return ValidationResult(
+                False, "future-month",
+                "arXiv ID month " + str(year) + "-" + mm
+                + " is in the future (current month " + str(current_year)
+                + "-" + str(current_month).zfill(2) + ")",
+            )
         return ValidationResult(True)
     m = _ARXIV_OLD_RE.match(s)
     if m:
@@ -252,7 +270,7 @@ def validate_arxiv_id(
     return ValidationResult(
         False, "bad-format",
         "arXiv ID matches neither new-style (YYMM.NNNN(N)) nor old-style"
-        " (archive/subj-class/YYMMNNN)",
+        " (archive.subj-class/YYMMNNN)",
     )
 
 
@@ -260,7 +278,9 @@ def validate_arxiv_id(
 # ORCID - 16 digits, 4-4-4-4 hyphenated, ISO 7064 Mod 11,2 checksum.
 # ---------------------------------------------------------------------------
 
-_ORCID_SHAPE_RE = re.compile(r"^(\d{4})-(\d{4})-(\d{4})-(\d{3}[\dX])$")
+_ORCID_SHAPE_RE = re.compile(
+    r"^(\d{4})-(\d{4})-(\d{4})-(\d{3}[\dX])$", re.ASCII,
+)
 
 
 def _orcid_checksum_ok(digits_15: str, last: str) -> bool:
@@ -307,7 +327,7 @@ def validate_orcid(s: str) -> ValidationResult:
 
 
 # ---------------------------------------------------------------------------
-# ISBN-10 / ISBN-13 - mod-10 and mod-13 per ISO 2108.
+# ISBN-10 / ISBN-13 - mod-11 and mod-10 per ISO 2108.
 # ---------------------------------------------------------------------------
 
 
@@ -317,6 +337,9 @@ def validate_orcid(s: str) -> ValidationResult:
 # EAN with any other prefix passes the Mod-10 checksum but is not an
 # ISBN - it is a different barcode (e.g. a product code or an ISSN-13).
 _ISBN13_PREFIXES = ("978", "979")
+
+# str.isdigit() also accepts superscripts and the digits of other scripts.
+_DIGITS = "0123456789"
 
 
 def _clean_isbn(s: str) -> str:
@@ -335,17 +358,17 @@ def _isbn10_checksum_ok(d: str) -> bool:
         if i == 10 and ch == "X":
             total += 10 * 10
             continue
-        if not ch.isdigit():
+        if ch not in _DIGITS:
             return False
         total += i * int(ch)
     return total % 11 == 0
 
 
 def _isbn13_checksum_ok(d: str) -> bool:
-    if not d.isdigit():
-        return False
     total = 0
     for i, ch in enumerate(d):
+        if ch not in _DIGITS:
+            return False
         n = int(ch)
         total += n if i % 2 == 0 else 3 * n
     return total % 10 == 0
@@ -360,7 +383,7 @@ def validate_isbn(s: str) -> ValidationResult:
         if not _isbn10_checksum_ok(cleaned):
             return ValidationResult(
                 False, "bad-isbn10-checksum",
-                "ISBN-10 mod-10 checksum does not match",
+                "ISBN-10 mod-11 checksum does not match",
             )
         return ValidationResult(True)
     if len(cleaned) == 13:

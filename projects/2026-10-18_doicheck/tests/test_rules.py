@@ -7,6 +7,8 @@ fixture produces zero findings.
 
 from __future__ import annotations
 
+import os
+import re
 import unittest
 
 from doicheck.rules import REGISTRY
@@ -15,9 +17,13 @@ from doicheck.types import Options
 from tests.support import rule_ids, scan_string
 
 
+EXAMPLES = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "examples")
+
+
 class RuleFiringTests(unittest.TestCase):
-    def test_registry_has_fifteen_rules(self):
-        self.assertEqual(len(REGISTRY), 15)
+    def test_registry_has_eighteen_rules(self):
+        self.assertEqual(len(REGISTRY), 18)
 
     def test_every_rule_has_id_prefix_and_citation(self):
         for r in REGISTRY:
@@ -34,16 +40,19 @@ class RuleFiringTests(unittest.TestCase):
     def test_doi_002_empty_suffix(self):
         ids = rule_ids(scan_string(
             "See DOI 10.1234/x then DOI 10.1234/\nfor details."))
-        # 10.1234/ is picked up only if the regex can match it - it needs
-        # at least one suffix char, so test via a BibTeX entry.
+        self.assertEqual(ids, ("DOI-002",))
         ids2 = rule_ids(scan_string(
             "@article{a, doi = {10.1234/}, title = {t}, author = {A},"
             " journal = {j}, year = {2020}}"))
         self.assertIn("DOI-015", ids2)
 
     def test_doi_003_forbidden_char(self):
-        ids = rule_ids(scan_string("See DOI 10.1234/with"))
-        # The regex is non-greedy on whitespace; test via BibTeX field.
+        # U+0085 is a control character, not the end of a line.
+        for text in ("10.1234/with\x01control", "10.1234/with\x85control",
+                     "See doi:10.1234/with\x7fcontrol."):
+            self.assertEqual(
+                rule_ids(scan_string(text)), ("DOI-003",), ascii(text))
+        # In running text whitespace ends a DOI; a field can contain it.
         ids2 = rule_ids(scan_string(
             "@article{a, doi = {10.1234/with space}, title = {t},"
             " author = {A}, journal = {j}, year = {2020}}"))
@@ -69,12 +78,8 @@ class RuleFiringTests(unittest.TestCase):
         self.assertIn("DOI-006", ids)
 
     def test_doi_007_orcid_bad_shape(self):
-        # Shape rule triggers via embedded short orcid in a line that
-        # the regex matches; the line regex requires 4-4-4-4 so a short
-        # orcid will not match the regex at all. Use a programmatic
-        # check instead: a bad-shape in BibTeX would surface via
-        # downstream rules; we assert REGISTRY contains the rule and the
-        # validator honours it.
+        ids = rule_ids(scan_string("ORCID: 0000-0002-1825-009"))
+        self.assertEqual(ids, ("DOI-007",))
         from doicheck.identifiers import validate_orcid
         self.assertEqual(
             validate_orcid("0000:0002:1825:0097").reason, "bad-shape")
@@ -179,6 +184,115 @@ class RuleFiringTests(unittest.TestCase):
             "@article{a, author = {A}, title = {t}, journal = {j},"
             " year = {2020}, doi = {not-a-doi}}"))
         self.assertIn("DOI-015", ids)
+
+    def test_doi_015_reports_a_field_once(self):
+        head = ("@article{\n  a,\n  author = {A}, title = {t},"
+                " journal = {j}, year = {2020},\n")
+        for field in ("doi = {11.1234/x}",
+                      "doi = {https://doi.org/11.1234/x}",
+                      "doi =\n    {https://doi.org/10.1234%2F}",
+                      "eprint = {arXiv:2301.123456}",
+                      "eprint = {arXiv:2301.123456}, eprinttype = {arxiv}",
+                      "isbn = {ISBN 0-201-89683-5}"):
+            found = scan_string(head + "  " + field + "\n}\n")
+            self.assertEqual(rule_ids(found), ("DOI-015",), field)
+            self.assertEqual(found[0].line, 4, field)
+
+    def test_field_that_is_not_judged_leaves_the_text_finding(self):
+        # Two ISBNs in one field fit no ISBN, so DOI-015 is silent.
+        ids = rule_ids(scan_string(
+            "@misc{a, isbn = {ISBN 0-201-89683-5, ISBN 0-201-89683-4}}"))
+        self.assertEqual(ids, ("DOI-008",))
+
+    def test_eprint_of_another_archive_is_not_an_arxiv_number(self):
+        entry = "@misc{a, title = {t}, %s}"
+        for fields in ("eprint = {33301246}, eprinttype = {pubmed}",
+                       "eprint = {10.2307/4486062}, eprinttype = {jstor}",
+                       "eprint = {4486062}, archiveprefix = {JSTOR}",
+                       "eprint = {33301246}",
+                       "eprint = {https://example.org/a/b.pdf}",
+                       "eprint = {1706.03762}, eprinttype = {ArXiv}",
+                       "eprint = {1706.03762}"):
+            self.assertEqual(
+                rule_ids(scan_string(entry % fields)), (), fields)
+        for fields in ("eprint = {33301246}, eprinttype = {arXiv}",
+                       "eprint = {33301246}, archiveprefix = {ARXIV}",
+                       "eprint = {1713.03762}",
+                       "eprint = {hep-th/991301}"):
+            self.assertEqual(
+                rule_ids(scan_string(entry % fields)), ("DOI-015",), fields)
+
+    def test_braces_around_the_whole_value_are_ignored(self):
+        entry = "@misc{a, title = {t}, %s}"
+        for fields in ("eprint = {1706.03762}, archiveprefix = {{arXiv}}",
+                       "eprint = {{1706.03762}}, archiveprefix = {{arXiv}}",
+                       "eprint = {{1706.03762}}",
+                       "eprint = {{33301246}}, eprinttype = {{pubmed}}",
+                       "doi = {{10.1234/x}}",
+                       "doi = {10.1234/{}}",
+                       "isbn = {{0-201-89683-4}}"):
+            self.assertEqual(
+                rule_ids(scan_string(entry % fields)), (), fields)
+        for fields in ("eprint = {1713.03762}, archiveprefix = {{arXiv}}",
+                       "eprint = {33301246}, eprinttype = \"{arXiv}\"",
+                       "eprint = {{1713.03762}}",
+                       "doi = {{11.1234/x}}",
+                       "doi = {{}}",
+                       "isbn = {{0-201-89683-5}}"):
+            self.assertEqual(
+                rule_ids(scan_string(entry % fields)), ("DOI-015",), fields)
+
+    def test_a_link_with_an_escaped_slash_beside_a_doi_field(self):
+        self.assertEqual(rule_ids(scan_string(
+            "@misc{a, title = {t}, doi = {10.1234/x},"
+            " url = {https://doi.org/10.1234\\%2Fx}}")), ())
+
+    def test_biblatex_field_names(self):
+        ids = rule_ids(scan_string(
+            "@article{a, author = {L}, title = {T}, journaltitle = {J},"
+            " date = {2020-01-03}}\n"
+            "@phdthesis{b, author = {L}, title = {T}, institution = {I},"
+            " date = {2020}}\n"))
+        self.assertEqual(ids, ())
+
+    def test_doi_011_future_date(self):
+        for value in ("2199", "2199-01-01", "2199/2200"):
+            found = scan_string("@misc{a, date = {" + value + "}}")
+            self.assertEqual(rule_ids(found), ("DOI-011",), value)
+        both = "@misc{a, date = {2199-01}, year = {2199}}"
+        self.assertEqual(rule_ids(scan_string(both)), ("DOI-011",))
+        for value in ("", "in press", "{\\noopsort{x}}2020", "2020/2199"):
+            found = scan_string("@misc{a, date = {" + value + "}}")
+            self.assertNotIn("DOI-011", rule_ids(found), value)
+
+    def test_doi_013_hint_names_the_entry_that_bibtex_keeps(self):
+        found = scan_string("@misc{k, title = {T}}\n@misc{k, title = {U}}\n")
+        self.assertEqual(rule_ids(found), ("DOI-013",))
+        self.assertIn("keeps the first", found[0].hint)
+
+    def test_doi_017_keys_that_differ_in_letter_case(self):
+        found = scan_string(
+            "@misc{Key1, title = {T}}\n@misc{key1, title = {U}}\n")
+        self.assertEqual(rule_ids(found), ("DOI-017",))
+        self.assertEqual(found[0].line, 2)
+        # BibTeX folds A to Z only: these two are different keys for it.
+        found = scan_string("@misc{\u00c9a, title = {T}}\n"
+                            "@misc{\u00e9a, title = {U}}\n")
+        self.assertEqual(rule_ids(found), ())
+
+    def test_every_finding_has_the_severity_of_its_rule(self):
+        path = os.path.join(EXAMPLES, "dirty.bib")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        severity = {r.id: r.severity for r in REGISTRY}
+        found = scan_string(text, options=Options(include_info=True))
+        for f in found:
+            self.assertIs(f.severity, severity[f.rule_id], f.rule_id)
+        # The header of the example names exactly the rules it shows.
+        header = text[:text.index("% DOI-003")]
+        self.assertEqual(set(rule_ids(found)),
+                         set(re.findall(r"DOI-\d{3}", header)))
+        self.assertEqual(set(severity) - set(rule_ids(found)), {"DOI-003"})
 
     # ------------------------------------------------------------------
     # Negative: healthy input must be silent on all rules.

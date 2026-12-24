@@ -1,5 +1,6 @@
 % A healthy BibTeX file - every entry carries its required fields,
-% every identifier is well-formed, and no cite key is reused.
+% every identifier is well-formed, and no cite key is reused. The last four
+% entries use biblatex field names, a PubMed number and a crossref.
 
 @article{knuth1984literate,
   author  = {Knuth, Donald E.},
@@ -27,4 +28,31 @@
   publisher = {Addison-Wesley},
   year      = {1997},
   isbn      = {0-201-89683-4}
+}
+
+@article{example2020biblatex,
+  author       = {Example, A.},
+  title        = {An Entry With biblatex Field Names},
+  journaltitle = {Journal of Examples},
+  date         = {2020-01-03}
+}
+
+@article{example2021pubmed,
+  author     = {Example, B.},
+  title      = {An Entry With a PubMed Number},
+  journal    = {Journal of Examples},
+  year       = {2021},
+  eprint     = {33301246},
+  eprinttype = {pubmed}
+}
+
+@inproceedings{example2022paper,
+  author   = {Example, C.},
+  title    = {A Paper That Takes Its Year From the Proceedings},
+  crossref = {example2022proc}
+}
+
+@proceedings{example2022proc,
+  title = {Proceedings of the Example Conference},
+  year  = {2022}
 }

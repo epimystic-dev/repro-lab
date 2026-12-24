@@ -72,11 +72,42 @@ class DoiTests(unittest.TestCase):
     def test_printable_non_ascii_allowed(self):
         # Printable non-ASCII (e.g. U+00E9) is NOT whitespace and NOT a
         # control character, so the handbook permits it in the suffix.
-        self.assertTrue(validate_doi("10.1000/café").ok)
+        self.assertTrue(validate_doi("10.1000/caf\u00e9").ok)
 
     def test_empty_input(self):
         self.assertFalse(validate_doi("").ok)
         self.assertFalse(validate_doi(None).ok)
+
+
+class AsciiDigitTests(unittest.TestCase):
+    """Only 0-9 are digits: \\d and str.isdigit() accept more."""
+
+    ARABIC_INDIC = {ord("0") + i: 0x0660 + i for i in range(10)}
+    FULL_WIDTH = {ord("0") + i: 0xFF10 + i for i in range(10)}
+
+    def test_digits_of_other_scripts_are_refused(self):
+        cases = (
+            (validate_doi, "10.1234/x"),
+            (validate_arxiv_id, "1706.03762"),
+            (validate_arxiv_id, "hep-th/9901001"),
+            (validate_orcid, "0000-0002-1825-0097"),
+            (validate_isbn, "0-201-89683-4"),
+            (validate_isbn, "978-0-306-40615-7"),
+        )
+        for validate, good in cases:
+            self.assertTrue(validate(good).ok, good)
+            for table in (self.ARABIC_INDIC, self.FULL_WIDTH):
+                bad = good.translate(table)
+                self.assertFalse(validate(bad).ok, ascii(bad))
+
+    def test_superscript_and_circled_digits_in_an_isbn(self):
+        for ch in ("\u00b2", "\u2460"):
+            self.assertEqual(
+                validate_isbn("978030640615" + ch).reason,
+                "bad-isbn13-checksum")
+            self.assertEqual(
+                validate_isbn("020189683" + ch).reason,
+                "bad-isbn10-checksum")
 
 
 class ArxivTests(unittest.TestCase):
@@ -100,6 +131,22 @@ class ArxivTests(unittest.TestCase):
         r = validate_arxiv_id("9912.03762", current_year=2026)
         self.assertFalse(r.ok)
         self.assertEqual(r.reason, "future-year")
+
+    def test_future_month(self):
+        self.assertTrue(validate_arxiv_id("2701.01234", 2027, 1).ok)
+        r = validate_arxiv_id("2702.00001", 2027, 1)
+        self.assertEqual(r.reason, "future-month")
+        self.assertIn("current month 2027-01", r.detail)
+        # With only a year, the month counts as December.
+        self.assertTrue(validate_arxiv_id("2712.00001", 2027).ok)
+
+    def test_wrong_shape_comes_before_future_date(self):
+        r = validate_arxiv_id("9912.0376", current_year=2026)
+        self.assertEqual(r.reason, "bad-ndigits-for-era")
+
+    def test_version_with_thousands_of_digits(self):
+        # int() refuses such a number on newer Python versions.
+        self.assertTrue(validate_arxiv_id("1706.03762v" + "1" * 5000).ok)
 
     def test_pre_2007_new_style_rejected(self):
         # New-style IDs begin 2007-04; a claimed 2006-12 is a format error.

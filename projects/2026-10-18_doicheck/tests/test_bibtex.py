@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import time
 import unittest
+from unittest import mock
 
+from doicheck import bibtex
 from doicheck.bibtex import parse_bibtex
+from tests.support import rule_ids, scan_string
 
 
 class ParseTests(unittest.TestCase):
@@ -25,6 +29,12 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(e.fields["author"], "Smith, A.")
         self.assertEqual(e.fields["year"], "2020")
         self.assertGreater(e.line, 0)
+
+    def test_field_lines_when_the_key_has_its_own_line(self):
+        text = "@misc{\n  key,\n  title = {A},\n  note = {B\n    C}\n}\n"
+        e = parse_bibtex(text)[0]
+        self.assertEqual(e.field_lines, {"title": 3, "note": 4})
+        self.assertEqual(e.field_end_lines, {"title": 3, "note": 5})
 
     def test_two_entries(self):
         text = (
@@ -225,6 +235,86 @@ class ParseTests(unittest.TestCase):
         entries = parse_bibtex(text)
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0].fields["year"], "2024")
+
+
+class CodeInDocuments(unittest.TestCase):
+    """Outside a .bib file "@word{" and "@word(" are often program code."""
+
+    CODE = (
+        "/** @param {string} a\n * @param {string} b\n * @returns {number} */",
+        "@media (max-width: 600px) { a { color: red } }\n"
+        "@media (max-width: 600px) { b { color: red } }",
+        "@page { margin: 1cm }\n@page { margin: 1cm }",
+        "@dataclass(frozen=True)\nclass A: pass\n@dataclass(frozen=True)",
+        "@Test(timeout = 5)\nvoid a() {}\n@Test(TIMEOUT = 5)\nvoid b() {}",
+        '@SuppressWarnings({"unchecked"})\n@SuppressWarnings({"unchecked"})',
+        "@patch(target, autospec=True)\n@patch(target, autospec=True)",
+        "@Input() name\n@Input() name",
+    )
+
+    def test_code_is_no_entry(self):
+        for code in self.CODE:
+            with self.subTest(code=code.split("\n")[0]):
+                self.assertEqual(parse_bibtex(code, bibliography=False), [])
+                text = "# How to\n\n```\n" + code + "\n```\n"
+                self.assertEqual(rule_ids(scan_string(text, path="a.md")), ())
+
+    def test_everything_is_an_entry_in_a_bibliography(self):
+        text = "@software{a}\n@software{a}\n"
+        for path in ("B.BIB", "b.bibtex"):
+            self.assertIn("DOI-013", rule_ids(scan_string(text, path=path)))
+        self.assertNotIn("DOI-013", rule_ids(scan_string(text, path="b.md")))
+
+    def test_entries_are_found_in_documents(self):
+        one = "@software{tool, title = {T}, doi = {10.1000}}\n"
+        self.assertEqual(rule_ids(scan_string(one, path="a.md")), ("DOI-015",))
+        for head in ("@article{", "@article(", "@online{"):
+            end = ")" if head.endswith("(") else "}"
+            text = (self.CODE[0] + "\n" + head + "k, author = {A}, title = {T},"
+                    " journal = {J}, year = 2020" + end + "\n")
+            with self.subTest(head=head):
+                entries = parse_bibtex(text, bibliography=False)
+                self.assertEqual([e.key for e in entries], ["k"])
+                self.assertEqual(entries[0].line, 4)
+
+    def test_a_key_may_hold_parentheses_and_an_apostrophe(self):
+        for key in ("S0140-6736(20)30183-5", "o'neil2020"):
+            with self.subTest(key=key):
+                text = "@online{" + key + ", doi = {11.1/x}}"
+                self.assertEqual([e.key for e in parse_bibtex(text, False)],
+                                 [key])
+                self.assertEqual(rule_ids(scan_string(text, path="a.md")),
+                                 ("DOI-015",))
+
+    def test_the_rest_of_the_document_is_read_only_for_an_entry(self):
+        # Each of these has no end, so its body would be the whole rest.
+        for line in ("* @param {string name\n", "@param(name x\n", "@x{"):
+            with self.subTest(line=line), mock.patch.object(
+                    bibtex, "_read_balanced", wraps=bibtex._read_balanced
+            ) as read:
+                entry = "@online{k, doi = {10.1000/x}}"
+                found = parse_bibtex(line * 50 + entry, bibliography=False)
+                self.assertEqual([e.key for e in found], ["k"])
+                # Once for the entry and once for its field.
+                self.assertEqual(read.call_count, 2)
+
+    def test_a_known_type_is_judged_even_if_it_is_damaged(self):
+        found = rule_ids(scan_string("@article{k author = {A}}", path="a.md"))
+        self.assertIn("DOI-010", found)
+
+    def test_only_braces_around_the_whole_value_are_ignored(self):
+        for value, want in (("{10.1000/x}", ()), ("{ {10.1000/x} }", ()),
+                            ("{10.1000/x}{y}", ("DOI-015",)),
+                            ("{{10.1000/x}{y}}", ("DOI-015",))):
+            with self.subTest(value=value):
+                text = "@misc{a, doi = {" + value + "}}"
+                self.assertEqual(rule_ids(scan_string(text, path="a.bib")), want)
+
+    def test_many_braces_are_read_quickly(self):
+        text = "@misc{a, doi = {" + "{" * 40000 + "10.1000/x" + "}" * 40000 + "}}"
+        start = time.perf_counter()
+        self.assertEqual(rule_ids(scan_string(text, path="a.bib")), ())
+        self.assertLess(time.perf_counter() - start, 10)
 
 
 if __name__ == "__main__":

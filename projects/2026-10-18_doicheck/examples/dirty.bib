@@ -1,4 +1,7 @@
-% A dirty BibTeX file - every rule fires at least once.
+% A dirty BibTeX file. Run doicheck with --include-info to see these rules:
+% DOI-001 DOI-002 DOI-004 DOI-005 DOI-006 DOI-007 DOI-008 DOI-009 DOI-010
+% DOI-011 DOI-012 DOI-013 DOI-014 DOI-015 DOI-016 DOI-017 DOI-018
+% DOI-003 is missing because it needs a control character in the file.
 
 @article{bad_prefix_doi,
   author  = {A. Example},
@@ -60,6 +63,29 @@
   archiveprefix = {arXiv}
 }
 
+@article{Future_Year,
+  author       = {G. Example},
+  title        = {A key that BibTeX has seen already},
+  journaltitle = {J. Dubious},
+  date         = {2020-05}
+}
+
+@proceedings{parent_first,
+  title = {Proceedings that stand before their paper},
+  year  = {2020}
+}
+
+@inproceedings{child_last,
+  author   = {H. Example},
+  title    = {A paper},
+  crossref = {parent_first}
+}
+
+@misc{lost_parent,
+  title    = {A paper without its proceedings},
+  crossref = {no_such_key}
+}
+
 @article{unbalanced_braces,
   author  = {F. Example},
   title   = {A {paper with unbalanced braces},
@@ -69,3 +95,8 @@
 
 Also a stray ORCID with a wrong checksum: https://orcid.org/0000-0002-1825-0098
 And a stray arXiv ID with a future year: arXiv:9912.03762
+An arXiv ID with too many digits: arXiv 2301.123456
+An ORCID with a digit missing: ORCID: 0000-0002-1825-009
+A DOI with a wrong prefix, doi:11.1234/suffix, and one without a suffix:
+https://doi.org/10.1234/
+Two books with wrong check digits: ISBN 0-201-89683-5; ISBN 978-0-13-468599-0.

@@ -32,30 +32,39 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, FrozenSet, Iterable, List, Optional, Tuple
 
 
 # Required-field table per BibTeX entry type. Alternatives are a tuple;
 # "any one of" satisfies the requirement.
 #
-# Paraphrased from BibTeX user guide section "Entry types" (public).
+# Paraphrased from BibTeX user guide section "Entry types" (public). Where
+# biblatex has a name of its own for a field, it stands second: "date" for
+# year, "journaltitle" for journal, "institution" for school.
 REQUIRED_FIELDS: Dict[str, Tuple[Tuple[str, ...], ...]] = {
-    "article":        (("author",), ("title",), ("journal",), ("year",)),
+    "article":        (("author",), ("title",),
+                       ("journal", "journaltitle"), ("year", "date")),
     "book":           (("author", "editor"), ("title",),
-                       ("publisher",), ("year",)),
+                       ("publisher",), ("year", "date")),
     "booklet":        (("title",),),
     "inbook":         (("author", "editor"), ("title",),
-                       ("chapter", "pages"), ("publisher",), ("year",)),
+                       ("chapter", "pages"), ("publisher",),
+                       ("year", "date")),
     "incollection":   (("author",), ("title",), ("booktitle",),
-                       ("publisher",), ("year",)),
-    "inproceedings":  (("author",), ("title",), ("booktitle",), ("year",)),
-    "conference":     (("author",), ("title",), ("booktitle",), ("year",)),
+                       ("publisher",), ("year", "date")),
+    "inproceedings":  (("author",), ("title",), ("booktitle",),
+                       ("year", "date")),
+    "conference":     (("author",), ("title",), ("booktitle",),
+                       ("year", "date")),
     "manual":         (("title",),),
-    "mastersthesis":  (("author",), ("title",), ("school",), ("year",)),
+    "mastersthesis":  (("author",), ("title",), ("school", "institution"),
+                       ("year", "date")),
     "misc":           (),
-    "phdthesis":      (("author",), ("title",), ("school",), ("year",)),
-    "proceedings":    (("title",), ("year",)),
-    "techreport":     (("author",), ("title",), ("institution",), ("year",)),
+    "phdthesis":      (("author",), ("title",), ("school", "institution"),
+                       ("year", "date")),
+    "proceedings":    (("title",), ("year", "date")),
+    "techreport":     (("author",), ("title",), ("institution",),
+                       ("year", "date")),
     "unpublished":    (("author",), ("title",), ("note",)),
 }
 
@@ -69,6 +78,8 @@ class BibEntry:
     fields: Dict[str, str] = field(default_factory=dict)
     line: int = 0
     field_lines: Dict[str, int] = field(default_factory=dict)
+    # Line on which each value ends; field_lines has the line of its name.
+    field_end_lines: Dict[str, int] = field(default_factory=dict)
     unbalanced_fields: List[str] = field(default_factory=list)
 
 
@@ -84,6 +95,18 @@ _ENTRY_HEAD_RE = re.compile(r"@([A-Za-z]+)\s*[\{\(]\s*", re.MULTILINE)
 # the parser consumes their span and moves on without emitting an
 # entry.
 _PSEUDO_ENTRY_TYPES = frozenset(("string", "preamble", "comment"))
+
+# Outside a bibliography "@word{" or "@word(" is often something else, such as
+# "@param {string} name", "@media (width > 600px)" or "@dataclass(frozen=True)".
+# There a type that is not in REQUIRED_FIELDS has to look like an entry: in
+# braces, with a key, a comma and a field. A key may hold parentheses and an
+# apostrophe, as in "S0140-6736(20)30183-5", but not begin with one.
+_KEY_AND_FIELD_RE = re.compile(
+    r"\s*[^\s,={}()\"'][^\s,={}\"]*\s*,\s*[A-Za-z][\w:+-]*\s*=")
+
+
+def is_bibliography(path: str) -> bool:
+    return path.lower().endswith((".bib", ".bibtex"))
 
 
 def _skip_to_entry(text: str, pos: int) -> Optional[int]:
@@ -227,16 +250,20 @@ def _consume_concat(
     return i
 
 
-def _parse_fields(body: str, body_start_line: int
-                  ) -> Tuple[str, Dict[str, str], Dict[str, int], List[str]]:
+def _parse_fields(
+    body: str, body_start_line: int,
+) -> Tuple[str, Dict[str, str], Dict[str, int], Dict[str, int], List[str]]:
     """Parse the inside of an entry. The first token up to the first comma
     is the citation key. Returns (key, fields, field_line_map,
-    unbalanced_field_names).
+    field_end_line_map, unbalanced_field_names).
     """
     key, _, rest = body.partition(",")
+    # The key may stand on a line of its own below the opening brace.
+    body_start_line += key.count("\n")
     key = key.strip()
     fields: Dict[str, str] = {}
     field_lines: Dict[str, int] = {}
+    field_end_lines: Dict[str, int] = {}
     unbalanced: List[str] = []
     i = 0
     text = rest
@@ -297,17 +324,19 @@ def _parse_fields(body: str, body_start_line: int
                 i += 1
             fields[name] = text[start:i].strip()
             field_lines[name] = line_here
+        field_end_lines[name] = body_start_line + text.count("\n", 0, i)
         # Skip comma and whitespace.
         while i < n and text[i] in " \t\r\n,":
             i += 1
-    return key, fields, field_lines, unbalanced
+    return key, fields, field_lines, field_end_lines, unbalanced
 
 
-def parse_bibtex(text: str) -> List[BibEntry]:
+def parse_bibtex(text: str, bibliography: bool = True) -> List[BibEntry]:
     """Walk ``text`` and return the entries it contains, in document order.
 
     Unparseable regions are skipped silently - the aim is lint, not strict
-    syntax validation.
+    syntax validation. ``bibliography`` is False for a document that may
+    hold program code as well; see _KEY_AND_FIELD_RE.
     """
     entries: List[BibEntry] = []
     pos = 0
@@ -330,6 +359,14 @@ def parse_bibtex(text: str) -> List[BibEntry]:
             bracket_pos -= 1
         open_ch = text[bracket_pos]
         close_ch = "}" if open_ch == "{" else ")"
+        # Decided before the body is read: a document can hold thousands of
+        # "@word{" without an end, and each body would reach to the end of it.
+        if not (bibliography or etype in REQUIRED_FIELDS
+                or etype in _PSEUDO_ENTRY_TYPES
+                or (open_ch == "{"
+                    and _KEY_AND_FIELD_RE.match(text, bracket_pos + 1))):
+            pos = p + 1
+            continue
         body, after, body_ok = _read_balanced(
             text, bracket_pos, open_ch, close_ch,
         )
@@ -345,7 +382,7 @@ def parse_bibtex(text: str) -> List[BibEntry]:
             continue
         line = _line_of(text, p)
         body_line = _line_of(text, bracket_pos + 1)
-        key, fields, field_lines, unbalanced = _parse_fields(
+        key, fields, field_lines, field_end_lines, unbalanced = _parse_fields(
             body, body_line,
         )
         # If the entry body itself was unterminated at EOF, that is a
@@ -359,14 +396,56 @@ def parse_bibtex(text: str) -> List[BibEntry]:
             fields=fields,
             line=line,
             field_lines=field_lines,
+            field_end_lines=field_end_lines,
             unbalanced_fields=unbalanced,
         ))
         pos = after
     return entries
 
 
+# ---------------------------------------------------------------------------
+# Keys and cross-references.
+# ---------------------------------------------------------------------------
+
+_ASCII_LOWER = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}
+
+# In these types the title of the parent is the booktitle of the child.
+_TITLE_IS_BOOKTITLE = frozenset(("inproceedings", "conference",
+                                 "incollection"))
+
+
+def fold_key(key: str) -> str:
+    """Lower-case A to Z, as BibTeX does before it compares two keys."""
+    return key.translate(_ASCII_LOWER)
+
+
+def index_keys(entries: Iterable[BibEntry]) -> Dict[str, BibEntry]:
+    """Map each folded key to the first entry that uses it."""
+    index: Dict[str, BibEntry] = {}
+    for e in entries:
+        if e.key:
+            index.setdefault(fold_key(e.key), e)
+    return index
+
+
+def available_fields(child: BibEntry, parent: BibEntry) -> FrozenSet[str]:
+    """Names of the fields that ``child`` has once ``crossref`` is followed.
+
+    One level deep, as in BibTeX: what the parent itself would inherit does
+    not count.
+    """
+    names = set(child.fields) | set(parent.fields)
+    if child.entry_type in _TITLE_IS_BOOKTITLE and "title" in parent.fields:
+        names.add("booktitle")
+    return frozenset(names)
+
+
 __all__ = [
     "BibEntry",
     "REQUIRED_FIELDS",
+    "available_fields",
+    "fold_key",
+    "index_keys",
+    "is_bibliography",
     "parse_bibtex",
 ]

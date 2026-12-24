@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import Iterable
 
-from .notebook import parse_notebook
+from .notebook import parse_notebook, read_text
 from .rules import run_all
 from .types import Finding, Options, ScanResult, Severity, Verdict
 from .verdict import compute_verdict
@@ -33,9 +33,8 @@ def scan_text(content: str, path: str, options: Options) -> ScanResult:
 
 def scan_file(path: str, options: Options) -> ScanResult:
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            content = f.read()
-    except OSError as e:
+        content = read_text(path)
+    except (OSError, UnicodeDecodeError) as e:
         return ScanResult(
             findings=[Finding(
                 rule_id="NBX-000",

@@ -9,7 +9,7 @@ from tests.support import (
     code_cell, make_notebook, run_cli, write_temp,
 )
 
-from nbexport.export import emit_script
+from nbexport.export import emit_script, render_cell
 from nbexport.notebook import parse_notebook
 
 
@@ -96,6 +96,158 @@ class ScriptEmission(unittest.TestCase):
         self.assertIn("x = 'what?'", script)
         self.assertNotIn("# nbexport: x = 'what?'", script)
         compile(script, "<emitted>", "exec")
+
+
+class RenderedCells(unittest.TestCase):
+    def check(self, source, expected):
+        rendered = render_cell(source)
+        self.assertEqual(rendered.text, expected)
+        self.assertTrue(rendered.parses, rendered.error)
+        compile(rendered.text, "<cell>", "exec")
+        return rendered
+
+    def test_python_is_copied(self):
+        for source in (
+            "",
+            "x = 1",
+            'q = """\nVALUES (\n    %(seed)s\n)\n"""\nprint(q)\n',
+            'print("value: %d"\n% value)\n',
+            "x = 7 \\\n% 3\n",
+            "s = '''\n!ls\n?open\nlen?\n%%bash\n'''\n",
+            "s = 'a" + chr(0x2028) + "b" + chr(0x0C) + "c'\n",
+        ):
+            self.assertEqual(self.check(source, source).ipython_lines, ())
+
+    def test_only_the_command_changes_in_a_mixed_cell(self):
+        sql = 'q = """\nVALUES (\n    %(seed)s\n)\n"""\n'
+        self.check(sql + "!pip install x\n",
+                   sql + "# nbexport: !pip install x\n")
+        for code in ('print("value: %d"\n% 3)\n', "x = 7 \\\n% 3\n",
+                     "s = 'a \\\n!b'\n", "x = {'(': 1}\n",
+                     "x = '#('  # ( [\n", "y = '\\'('\n"):
+            self.check("!ls\n" + code + "!ls\n",
+                       "# nbexport: !ls\n" + code + "# nbexport: !ls\n")
+
+    def test_line_endings_do_not_matter(self):
+        self.check("x = 1\r\n!ls\r\ny = 2\r",
+                   "x = 1\n# nbexport: !ls\ny = 2\n")
+
+    def test_indented_command_keeps_its_block(self):
+        self.check("if True:\n    !pip install y\n",
+                   "if True:\n    pass  # nbexport: !pip install y\n")
+        self.check("%%capture\nfor i in range(3):\n\t!echo {i}\n",
+                   "# nbexport: %%capture\nfor i in range(3):\n"
+                   "\tpass  # nbexport: !echo {i}\n")
+
+    def test_help(self):
+        self.check("?open\nlen?\n",
+                   "# nbexport: ?open\n# nbexport: len?\n")
+
+    def test_brackets_and_quotes_in_a_command(self):
+        self.check('!echo "("\nx = 1\n', '# nbexport: !echo "("\nx = 1\n')
+        self.check("x = !echo '(\ny = 1\n",
+                   "x = None  # nbexport: x = !echo '(\ny = 1\n")
+
+    def test_continued_command(self):
+        self.check("!pip install a \\\n    b \\\n  c\nx = 1\n",
+                   "# nbexport: !pip install a \\\n# nbexport:     b \\\n"
+                   "# nbexport:   c\nx = 1\n")
+        self.check("x = !ls \\\n -l\nx\n",
+                   "x = None  # nbexport: x = !ls \\\n# nbexport:  -l\nx\n")
+
+    def test_assignment_from_a_command(self):
+        for left, right in (("files", "files"), ("a, b", "a = b"),
+                            ("(a, [b, *c])", "a = b = c"),
+                            ("self.x", "self.x"), ("d['=!']", "d['=!']"),
+                            ("x: list", "x")):
+            for command in ("!ls", "%sql SELECT 1"):
+                line = left + " = " + command
+                self.check(line + "\n",
+                           right + " = None  # nbexport: " + line + "\n")
+        self.check("if True:\n    files = !ls\n",
+                   "if True:\n    files = None  # nbexport: files = !ls\n")
+        # The names can be used one by one, not only parsed.
+        scope = {}
+        exec(render_cell("a, b = !ls\n").text, scope)
+        self.assertEqual((scope["a"], scope["b"]), (None, None))
+
+    def test_cell_magics_with_a_python_body(self):
+        self.check("%%time\nx = 1\n!ls\n",
+                   "# nbexport: %%time\nx = 1\n# nbexport: !ls\n")
+        self.check("\n%%capture out\n%%timeit -n 3\nx = 1 % 2\n",
+                   "\n# nbexport: %%capture out\n"
+                   "# nbexport: %%timeit -n 3\nx = 1 % 2\n")
+
+    def test_comments_may_stand_above_a_cell_magic(self):
+        self.check("#@title Keep it open\n\n%%html\n<b>13MB of data</b>\n",
+                   "#@title Keep it open\n\n# nbexport[%%html]: %%html\n"
+                   "# nbexport[%%html]: <b>13MB of data</b>\n")
+        self.check("# note\n%%time\nx = 1\n!ls\n",
+                   "# note\n# nbexport: %%time\nx = 1\n# nbexport: !ls\n")
+        self.check("# %%\nx = 1\n", "# %%\nx = 1\n")
+        # The magic may be indented although the comment is not.
+        self.check("#@title x\n  %%time\n  x = 1\n",
+                   "#@title x\n# nbexport: %%time\nx = 1\n")
+        self.check("#c\n %%html\n <b>",
+                   "#c\n# nbexport[%%html]: %%html\n# nbexport[%%html]:  <b>")
+
+    def test_every_other_cell_magic_is_a_comment(self):
+        for name in ("bash", "writefile a.py", "python3", "html", "unknown"):
+            first = name.split()[0]
+            self.check("%%" + name + "\nx = (\n\ny",
+                       "# nbexport[%%" + first + "]: %%" + name + "\n"
+                       "# nbexport[%%" + first + "]: x = (\n"
+                       "# nbexport[%%" + first + "]: \n"
+                       "# nbexport[%%" + first + "]: y")
+
+    def test_indentation_of_the_first_line_is_taken_away(self):
+        # The notebook does the same, so such a cell runs there.
+        self.check(" !pip install x", "# nbexport: !pip install x")
+        self.check(" %matplotlib inline\nimport os\n",
+                   "# nbexport: %matplotlib inline\nimport os\n")
+        self.check("\n  x = 1\n  if x:\n      !ls\n  y = 2\n",
+                   "\nx = 1\nif x:\n    pass  # nbexport: !ls\ny = 2\n")
+        self.check("\tx = 1\n\ty = 2", "x = 1\ny = 2")
+        self.check(" %%time\n x = 1\n", "# nbexport: %%time\nx = 1\n")
+        self.check("%%time\n  x = 1\n  y = 2\n",
+                   "# nbexport: %%time\nx = 1\ny = 2\n")
+        self.check("  %%bash\n  ls\n   -l\n",
+                   "# nbexport[%%bash]: %%bash\n# nbexport[%%bash]: ls\n"
+                   "# nbexport[%%bash]:  -l\n")
+        line, = render_cell("\n  !ls\n").ipython_lines
+        self.assertEqual((line.lineno, line.text), (2, "!ls"))
+
+    def test_plain_python_keeps_an_indented_comment(self):
+        for source in ("    # start\nif True:\n    x = 1\n",
+                       "  # start\ns = \"\"\"\n  a\n\"\"\"\n"):
+            self.check(source, source)
+
+    def test_error_of_the_author_is_kept_and_named(self):
+        for source in ("def f(:\n", "!ls\nprint((\n", "x = = 1\n",
+                       "a = b = !ls\n", "%%bash\n\x00\n",
+                       "  x = 1\n    y = 2\n", "x = 1\n  !ls\n  y = 2\n",
+                       "x = '" + chr(0xD800) + "'\n"):
+            rendered = render_cell(source)
+            self.assertFalse(rendered.parses, source)
+            self.assertTrue(rendered.error)
+            self.assertEqual(rendered.text, source)
+
+    def test_long_lines_and_many_magics_stay_fast(self):
+        self.check("%%time\n" * 3000, "# nbexport: %%time\n" * 3000)
+        line = "x " + "=! " * 20000
+        self.check(line + "\n", "x = None  # nbexport: " + line + "\n")
+
+
+class ExampleNotebook(unittest.TestCase):
+    def test_script_of_the_magics_example_runs(self):
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "examples", "magics.ipynb")
+        rc, out, err = run_cli(["--emit-script", "linear", path, "-o", "-"])
+        self.assertEqual((rc, err), (1, ""))
+        self.assertIn("\n    %(seed)s = seed\n", out)
+        scope = {"print": lambda *args: None}
+        exec(compile(out, "<script>", "exec"), scope)
+        self.assertIsNone(scope["files"])
 
 
 class EmitScriptCliFlag(unittest.TestCase):

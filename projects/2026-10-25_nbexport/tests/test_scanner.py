@@ -35,6 +35,37 @@ class FileAndDirectoryInputs(unittest.TestCase):
         finally:
             _rm(d, p)
 
+    def test_byte_order_mark_is_ignored(self):
+        d, p = write_temp(chr(0xFEFF) + make_notebook(cells=[
+            code_cell("x = 1\n", execution_count=1),
+        ]))
+        try:
+            res = scan_file(p, Options())
+            self.assertEqual(res.code_cells_scanned, 1)
+            self.assertEqual(rule_ids(res.findings), ())
+        finally:
+            _rm(d, p)
+
+    def test_other_json_reports_nbx_000(self):
+        for content, reason in (
+            ('{"nbformat": 3, "metadata": {"kernelspec": {"name": "p"}},'
+             ' "worksheets": [{"cells": []}]}', "nbformat is 3"),
+            ("{}", "nbformat is missing"),
+            ('{"nbformat": "4", "cells": []}', "nbformat is not 4"),
+            ('{"nbformat": 4}', "cells is missing"),
+            ('{"nbformat": 4, "cells": null}', "cells is not a list"),
+            ('{"nbformat": 4, "cells": {}}', "cells is not a list"),
+            ("[]", "not a JSON object"),
+        ):
+            d, p = write_temp(content)
+            try:
+                res = scan_file(p, Options())
+                self.assertEqual(rule_ids(res.findings), ("NBX-000",))
+                self.assertIn(reason, res.findings[0].message)
+                self.assertEqual(res.verdict.value, "unhealthy")
+            finally:
+                _rm(d, p)
+
     def test_missing_file_reports_error(self):
         res = scan_file(os.path.join(os.getcwd(),
                                       "does_not_exist.ipynb"), Options())

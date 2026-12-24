@@ -50,6 +50,22 @@ class Finding:
         }
 
 
+@dataclass(frozen=True)
+class ExportError:
+    """One cell that ``--emit-script`` wrote although it does not parse."""
+
+    path: str
+    cell: int
+    message: str
+
+    def to_dict(self) -> dict:
+        return {
+            "path": self.path,
+            "cell": self.cell,
+            "message": self.message,
+        }
+
+
 @dataclass
 class ScanResult:
     """Outcome of scanning one or more notebooks."""
@@ -59,6 +75,7 @@ class ScanResult:
     code_cells_scanned: int = 0
     verdict: Verdict = Verdict.UNKNOWN
     error: Optional[str] = None
+    export_errors: List[ExportError] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -67,6 +84,7 @@ class ScanResult:
             "code_cells_scanned": self.code_cells_scanned,
             "findings": [f.to_dict() for f in self.findings],
             "error": self.error,
+            "export_errors": [e.to_dict() for e in self.export_errors],
         }
 
 
@@ -93,6 +111,7 @@ __all__ = [
     "Severity",
     "Verdict",
     "Finding",
+    "ExportError",
     "ScanResult",
     "Options",
 ]

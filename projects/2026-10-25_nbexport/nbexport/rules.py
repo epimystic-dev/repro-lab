@@ -1,18 +1,20 @@
 """Rule registry for nbexport.
 
 Nine rules spanning execution-order consistency, cell-source
-consistency (including the three IPython-only line idioms ``%``, ``!``
-and the help operators ``?`` / ``??``, which are SyntaxErrors under
-plain Python whether they appear in prefix position like ``?x`` /
-``??x`` or in suffix position like ``x?`` / ``x??``), kernel and
-language metadata, and import-ordering across executed cells. Rule
-IDs use the ``NBX-`` prefix.
+consistency (every notebook-only line that ``export.render_cell`` has to
+change: ``%`` and ``%%`` magics, ``!`` shell commands, assignments from
+either, and the help operators ``?`` / ``??`` before or after a name),
+kernel and language metadata, and use before definition across executed
+cells. Rule IDs use the ``NBX-`` prefix. NBX-000 reports input that could
+not be read; it is not in the registry and cannot be disabled.
 
 Public spec sources paraphrased (never vendored):
 
   - nbformat v4 notebook schema (jupyter.org/nbformat docs): ``cells``,
     ``execution_count``, ``source``, ``metadata``, ``kernelspec``,
     ``language_info``.
+  - IPython documentation on magics, shell access and help
+    (ipython.readthedocs.io).
   - 2026 arXiv findings on notebook reproducibility: FlowBook on
     out-of-order execution (arXiv 2605.01560); the GitHub study
     reporting 24% notebook executability; the Kaggle crash study
@@ -30,10 +32,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, List
 
-from .notebook import (
-    CodeCell, Notebook, _BUILTINS, _declared_names, _referenced_names,
-    classify_ipython_line, parse_notebook,
-)
+from .export import render_cell
+from .names import used_before_definition
+from .notebook import Notebook, parse_notebook
 from .types import Finding, Options, Severity
 
 
@@ -55,6 +56,10 @@ _FLOWBOOK_CITE = (
     " JunoBench (arXiv 2510.18013) on Kaggle crash root causes"
 )
 _NBFORMAT_CITE = "nbformat v4 schema (jupyter.org/nbformat)"
+_IPYTHON_CITE = (
+    "IPython documentation on magics, shell access and help"
+    " (ipython.readthedocs.io)"
+)
 
 
 def _null_between_executed(nb, options, path):
@@ -173,81 +178,52 @@ def _execution_count_gaps(nb, options, path):
 def _magic_or_shell(nb, options, path):
     out: List[Finding] = []
     for c in nb.code_cells:
-        for lineno, line in enumerate(c.source.splitlines(), 1):
-            cls = classify_ipython_line(line)
-            if cls is None:
-                continue
-            marker, kind, position = cls
+        # One finding per cell is enough.
+        for line in render_cell(c.source).ipython_lines[:1]:
             out.append(Finding(
                 rule_id="NBX-005",
                 severity=Severity.MEDIUM,
-                message=("line " + str(lineno) + " of cell["
-                         + str(c.index) + "] " + position + " '"
-                         + marker + "' (" + kind + ")"),
-                subject="cell[" + str(c.index) + "]:L" + str(lineno),
-                line=lineno,
+                message=("line " + str(line.lineno) + " of cell["
+                         + str(c.index) + "] " + line.position + " '"
+                         + line.marker + "' (" + line.kind + ")"),
+                subject="cell[" + str(c.index) + "]:L" + str(line.lineno),
+                line=line.lineno,
                 path=path,
-                hint=("line magics, shell commands and IPython help"
+                hint=("magics, shell commands and IPython help"
                       " operators do not run under plain Python; port"
                       " to a stdlib equivalent or isolate in a"
                       " non-Python cell"),
-                citation=_FLOWBOOK_CITE,
+                citation=_IPYTHON_CITE,
             ))
-            break  # one finding per cell is enough
     return out
 
 
-def _import_after_use(nb, options, path):
-    """Fire when a name is used in an executed cell before being
-    imported in a later-executed cell. We only use executed cells so
-    the signal is grounded in what the kernel actually saw.
+def _use_before_definition(nb, options, path):
+    """Fire when an executed cell reads a name that is first defined in
+    a later-executed cell. We only use executed cells so the signal is
+    grounded in what the kernel actually saw.
     """
     out: List[Finding] = []
     executed = [c for c in nb.code_cells if c.execution_count is not None]
-    if len(executed) < 2:
-        return out
     order = sorted(executed, key=lambda c: c.execution_count or 0)
-    seen: dict = {}  # name -> first execution_count where introduced
-    for c in order:
-        decl = set(_declared_names(c.source)) - _BUILTINS
-        refs = set(_referenced_names(c.source)) - _BUILTINS
-        # References first, so a cell that both uses and declares a
-        # name (``import x; x.foo()``) is handled correctly.
-        for name in sorted(refs):
-            if name in _BUILTINS:
-                continue
-            if name in seen and seen[name] <= (c.execution_count or 0):
-                continue
-            # The name is referenced but not yet seen. Does a LATER
-            # executed cell introduce it?
-            for later in order:
-                if later is c:
-                    continue
-                if (later.execution_count or 0) <= (c.execution_count or 0):
-                    continue
-                later_decl = set(_declared_names(later.source)) - _BUILTINS
-                if name in later_decl:
-                    out.append(Finding(
-                        rule_id="NBX-006",
-                        severity=Severity.MEDIUM,
-                        message=("name '" + name + "' used in cell["
-                                 + str(c.index) + "] (ec="
-                                 + str(c.execution_count) +
-                                 ") but first introduced in cell["
-                                 + str(later.index) + "] (ec="
-                                 + str(later.execution_count) + ")"),
-                        subject=name,
-                        line=0,
-                        path=path,
-                        hint=("rerun top-to-bottom; the kernel saw the"
-                              " name only because the later cell was"
-                              " run first"),
-                        citation=_FLOWBOOK_CITE,
-                    ))
-                    break
-        for name in decl:
-            if name not in seen:
-                seen[name] = c.execution_count or 0
+    for name, c, later in used_before_definition(order):
+        out.append(Finding(
+            rule_id="NBX-006",
+            severity=Severity.MEDIUM,
+            message=("name '" + name + "' used in cell["
+                     + str(c.index) + "] (ec="
+                     + str(c.execution_count) +
+                     ") but first introduced in cell["
+                     + str(later.index) + "] (ec="
+                     + str(later.execution_count) + ")"),
+            subject=name,
+            line=0,
+            path=path,
+            hint=("rerun top-to-bottom; the kernel saw the"
+                  " name only because the later cell was"
+                  " run first"),
+            citation=_FLOWBOOK_CITE,
+        ))
     return out
 
 
@@ -328,17 +304,17 @@ REGISTRY: List[Rule] = [
          _NBFORMAT_CITE,
          _execution_count_gaps),
     Rule("NBX-005", Severity.MEDIUM,
-         "line magic, shell command or IPython help operator",
-         "cell contains %, ! or ? / ?? idioms (prefix or suffix) that"
-         " will not run under plain Python",
-         _FLOWBOOK_CITE,
+         "magic, shell command or IPython help operator",
+         "cell contains %, %%, ! or ? / ?? idioms, or an assignment from"
+         " a command, that will not run under plain Python",
+         _IPYTHON_CITE,
          _magic_or_shell),
     Rule("NBX-006", Severity.MEDIUM,
-         "import after use",
+         "use before definition",
          "a name is used in an earlier-executed cell but first"
          " introduced in a later-executed cell",
          _FLOWBOOK_CITE,
-         _import_after_use),
+         _use_before_definition),
     Rule("NBX-007", Severity.MEDIUM,
          "missing kernelspec",
          "notebook metadata has no kernelspec.name",
@@ -371,7 +347,7 @@ def run_all(content: str, path: str, options: Options
             line=0,
             path=path,
             hint="pass a .ipynb (nbformat v4) file",
-            citation="",
+            citation=_NBFORMAT_CITE,
         ))
         return out
     for rule in REGISTRY:

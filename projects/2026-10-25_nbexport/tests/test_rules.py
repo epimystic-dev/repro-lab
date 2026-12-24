@@ -183,6 +183,22 @@ class Nbx005MagicOrShell(unittest.TestCase):
         ])
         self.assertNotIn("NBX-005", rule_ids(scan_string(nb)))
 
+    def _messages(self, source):
+        return [f.message for f in scan_string(make_notebook(
+            cells=[code_cell(source)])) if f.rule_id == "NBX-005"]
+
+    def test_new_kinds_are_named(self):
+        message, = self._messages("%%bash\nls\n!ls\n")
+        self.assertIn("starts with '%%' (cell magic)", message)
+        message, = self._messages("x = 1\nfiles = !ls\n")
+        self.assertIn("line 2 of cell[0]", message)
+        self.assertIn("(assignment from a command)", message)
+
+    def test_percent_inside_a_statement_does_not_fire(self):
+        for source in ('q = """\n    %(seed)s\n"""\n',
+                       'print("%d"\n      % 3)\n', "x = 7 \\\n% 3\n"):
+            self.assertEqual(self._messages(source), [], source)
+
 
 class Nbx006ImportAfterUse(unittest.TestCase):
     def test_use_before_import_fires(self):

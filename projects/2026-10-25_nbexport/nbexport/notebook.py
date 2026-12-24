@@ -19,10 +19,11 @@ top-to-bottom execution would succeed or produce the recorded outputs.
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
+
+from . import _jsonguard
 
 
 @dataclass
@@ -56,11 +57,22 @@ def _join_source(src: Any) -> str:
     return ""
 
 
+def read_text(path: str) -> str:
+    """The text of a notebook file, without a leading byte-order mark.
+
+    JSON files are UTF-8. Other bytes raise UnicodeDecodeError: a
+    replacement character would change the author's text in the exported
+    script without a word.
+    """
+    with open(path, "r", encoding="utf-8-sig") as f:
+        return f.read()
+
+
 def parse_notebook(content: str) -> Notebook:
     nb = Notebook()
     try:
-        obj = json.loads(content)
-    except json.JSONDecodeError as e:
+        obj = _jsonguard.loads(content)
+    except ValueError as e:
         nb.parse_error = "invalid JSON: " + str(e)
         return nb
     if not isinstance(obj, dict):
@@ -70,6 +82,12 @@ def parse_notebook(content: str) -> Notebook:
         obj.get("nbformat"), int) else None
     nb.nbformat_minor = obj.get("nbformat_minor") if isinstance(
         obj.get("nbformat_minor"), int) else None
+    if nb.nbformat != 4:
+        nb.parse_error = "nbformat is " + (
+            "missing" if "nbformat" not in obj
+            else "not 4" if nb.nbformat is None
+            else str(nb.nbformat) + ", not 4")
+        return nb
     meta = obj.get("metadata") or {}
     if isinstance(meta, dict):
         ks = meta.get("kernelspec") or {}
@@ -80,7 +98,10 @@ def parse_notebook(content: str) -> Notebook:
         if isinstance(li, dict):
             nb.language_name = li.get("name") if isinstance(
                 li.get("name"), str) else None
-    cells = obj.get("cells") or []
+    if "cells" not in obj:
+        nb.parse_error = "cells is missing"
+        return nb
+    cells = obj["cells"]
     if not isinstance(cells, list):
         nb.parse_error = "cells is not a list"
         return nb
@@ -103,103 +124,6 @@ def parse_notebook(content: str) -> Notebook:
     return nb
 
 
-# A conservative set of simple-identifier assignment / import patterns.
-# A full AST walk would be ideal; the project is standard-library-only
-# and ``ast`` on a merged script works, but on a per-cell basis we need
-# to be tolerant of partial source (not every cell parses cleanly). We
-# use regex at the per-cell level and only promote to a finding when the
-# evidence is unambiguous.
-_IMPORT_LINE = re.compile(
-    r"^\s*(?:from\s+([A-Za-z_][A-Za-z0-9_\.]*)\s+import\s+(.+)|"
-    r"import\s+([A-Za-z_][A-Za-z0-9_\.]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_\.]*)*))",
-    re.MULTILINE,
-)
-
-_SIMPLE_NAME = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
-
-
-def _declared_names(src: str) -> List[str]:
-    """Names a cell plausibly introduces into the global scope.
-
-    Covers imports (``import x`` and ``from x import a, b``) and
-    simple top-level assignments ``name = ...``. Returns a flat list
-    of names (duplicates allowed; callers de-dup).
-    """
-    out: List[str] = []
-    for m in _IMPORT_LINE.finditer(src):
-        if m.group(1):
-            targets = m.group(2)
-            for part in targets.split(","):
-                part = part.strip()
-                if " as " in part:
-                    part = part.split(" as ", 1)[1].strip()
-                if part and part != "*":
-                    out.append(part)
-        elif m.group(3):
-            for mod in m.group(3).split(","):
-                mod = mod.strip()
-                if " as " in mod:
-                    mod = mod.split(" as ", 1)[1].strip()
-                if mod:
-                    out.append(mod.split(".", 1)[0])
-    # Simple top-level assignments: `name = value` with no leading
-    # whitespace. Walrus and augmented assignments are ignored to keep
-    # the heuristic conservative.
-    for line in src.splitlines():
-        if not line or line[0] in " \t#":
-            continue
-        if "=" not in line or line.strip().startswith("#"):
-            continue
-        head = line.split("=", 1)[0].strip()
-        # Skip comparisons (==, !=), augmented (+=, -=, ...), typed decls
-        # (``name: int = 1`` is fine, name is still introduced).
-        if head.endswith("!") or head.endswith("=") or head.endswith("<") or \
-                head.endswith(">"):
-            continue
-        if ":" in head:
-            head = head.split(":", 1)[0].strip()
-        if _SIMPLE_NAME.fullmatch(head):
-            out.append(head)
-    return out
-
-
-def _referenced_names(src: str) -> List[str]:
-    """Identifiers referenced anywhere in the source (approximate)."""
-    out: List[str] = []
-    in_string = False
-    quote = ""
-    i = 0
-    buf = []
-    while i < len(src):
-        ch = src[i]
-        if in_string:
-            if ch == "\\" and i + 1 < len(src):
-                i += 2
-                continue
-            if ch == quote:
-                in_string = False
-            i += 1
-            continue
-        if ch in '"\'':
-            # Triple-quoted strings are collapsed via the same loop as
-            # a slight over-approximation; good enough for name counting.
-            in_string = True
-            quote = ch
-            i += 1
-            continue
-        if ch == "#":
-            # Skip to end of line.
-            while i < len(src) and src[i] != "\n":
-                i += 1
-            continue
-        buf.append(ch)
-        i += 1
-    stripped = "".join(buf)
-    for m in _SIMPLE_NAME.finditer(stripped):
-        out.append(m.group(1))
-    return out
-
-
 # IPython-only line idioms that are SyntaxErrors under plain Python.
 # ``?`` and ``??`` function as help operators in both prefix (``?x``,
 # ``??x``) and suffix (``x?``, ``x??``) positions; both forms raise
@@ -208,7 +132,7 @@ def _referenced_names(src: str) -> List[str]:
 # ``??`` so that strings like ``x = 'what?'`` and trailing-comment lines
 # like ``x # done?`` do not trip the rule.
 _TRAILING_HELP_RE = re.compile(
-    r"^\s*[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(\?\??)\s*$"
+    r"^\s*[^\W\d]\w*(?:\.[^\W\d]\w*)*(\?\??)\s*$"
 )
 
 
@@ -219,9 +143,10 @@ def classify_ipython_line(line: str) -> Optional[Tuple[str, str, str]]:
     a line magic, a shell escape, or an IPython help operator in either
     prefix or suffix position; ``position`` is the phrase ``"starts
     with"`` or ``"ends with"`` so a caller can compose a readable
-    message. The classifier is deliberately conservative: an operator
-    that merely appears inside a string literal or a comment does not
-    match.
+    message. Only a line that starts a new statement can be such an
+    idiom; ``export.render_cell`` knows which lines do. The classifier is
+    deliberately conservative: an operator that merely appears inside a
+    string literal or a comment does not match.
     """
     stripped = line.lstrip()
     if not stripped:
@@ -238,30 +163,10 @@ def classify_ipython_line(line: str) -> Optional[Tuple[str, str, str]]:
     return None
 
 
-# A small denylist of names that are either stdlib builtins or so
-# commonly imported that referencing them does not count as an
-# "undefined" use for NBX-005.
-_BUILTINS = frozenset({
-    "print", "len", "range", "list", "dict", "set", "tuple", "str", "int",
-    "float", "bool", "None", "True", "False", "if", "else", "elif", "for",
-    "while", "def", "class", "return", "import", "from", "as", "in", "is",
-    "not", "and", "or", "pass", "break", "continue", "try", "except",
-    "finally", "raise", "with", "lambda", "yield", "global", "nonlocal",
-    "assert", "del", "self", "cls", "type", "input", "open", "min", "max",
-    "sum", "map", "filter", "zip", "enumerate", "sorted", "reversed",
-    "abs", "all", "any", "round", "isinstance", "issubclass", "hasattr",
-    "getattr", "setattr", "delattr", "callable", "iter", "next", "object",
-    "repr", "id", "hash", "format", "ord", "chr", "bytes", "bytearray",
-    "memoryview", "property", "staticmethod", "classmethod", "super",
-})
-
-
 __all__ = [
     "CodeCell",
     "Notebook",
+    "read_text",
     "parse_notebook",
-    "_declared_names",
-    "_referenced_names",
-    "_BUILTINS",
     "classify_ipython_line",
 ]

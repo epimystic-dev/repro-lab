@@ -84,13 +84,11 @@ def _parse_argv(argv: Sequence[str]) -> argparse.Namespace:
     return args
 
 
-def main(
+def _main(
     argv: Optional[Sequence[str]] = None,
     stdout: Optional[TextIO] = None,
-    stderr: Optional[TextIO] = None,
 ) -> int:
     stdout = stdout if stdout is not None else sys.stdout
-    stderr = stderr if stderr is not None else sys.stderr
     args = _parse_argv(argv if argv is not None else sys.argv[1:])
     declared: Dict[str, FrozenSet[str]] = {}
     for dotted, families in args.seeding_call:
@@ -108,6 +106,21 @@ def main(
     else:
         write_text(result, stdout)
     return exit_code(result.verdict, options)
+
+
+def main(
+    argv: Optional[Sequence[str]] = None,
+    stdout: Optional[TextIO] = None,
+    stderr: Optional[TextIO] = None,
+) -> int:
+    """Run the command. A crash exits with 2, because 1 means "warnings only"."""
+    try:
+        return _main(argv, stdout)
+    except Exception as exc:
+        stream = stderr if stderr is not None else sys.stderr
+        stream.write("seedaudit: internal error: " + type(exc).__name__
+                     + ": " + ascii(str(exc))[1:-1] + "\n")
+        return 2
 
 
 __all__ = ["main"]

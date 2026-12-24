@@ -128,7 +128,8 @@ Passed a directory, `seedaudit` recursively scans every `*.py` file.
 - `1` - needs attention (MEDIUM only, INFO findings with `--strict`, or no
   files read)
 - `2` - unhealthy (any HIGH finding - typically SEED-005), input that cannot
-  be read or parsed, no files read with `--strict`, or a usage error
+  be read or parsed, no files read with `--strict`, a usage error, or an
+  internal error (one line on stderr)
 
 ## Honest scope
 
@@ -211,6 +212,10 @@ affiliated with or endorsed by the authors of any such tool.
 
 ## Changes
 
+- **0.2.1** - An internal error exits 2 with one line on stderr. It ended in
+  a traceback and exit code 1 before, which means "warnings only". Building
+  from source needs setuptools 77.0.3 or later, because the package states
+  its licence in the current form. The rules and reports are unchanged.
 - **0.2.0** - Seeds are tracked separately for each library. **Scripts that
   passed before can show new findings**: seeding one library no longer
   silences calls to another. Every change in default behaviour:

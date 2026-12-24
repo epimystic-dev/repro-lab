@@ -162,6 +162,20 @@ class Eval003LimitWithResults(unittest.TestCase):
 
 
 class Eval004FewshotInconsistency(unittest.TestCase):
+    def test_two_counts_for_the_same_task(self):
+        r = json.loads(_record())
+        r["n-shot"] = {"mmlu_college_physics": 0}
+        ids = rule_ids(scan_string(json.dumps(r)))
+        self.assertIn("EVAL-004", ids)
+
+    def test_two_counts_for_the_whole_run(self):
+        r = json.loads(_record(configs=_DELETE))
+        r["config"] = {"num_fewshot": 3}
+        ids = rule_ids(scan_string(json.dumps(r)))
+        self.assertIn("EVAL-004", ids)
+
+
+class Eval016MixedFewshot(unittest.TestCase):
     def test_differing_fewshot_across_configs(self):
         ids = rule_ids(scan_string(_record(
             configs={
@@ -173,7 +187,8 @@ class Eval004FewshotInconsistency(unittest.TestCase):
                 "boolq": {"acc": 0.7},
             },
         )))
-        self.assertIn("EVAL-004", ids)
+        self.assertNotIn("EVAL-004", ids)
+        self.assertIn("EVAL-016", ids)
 
 
 class Eval005NoSeed(unittest.TestCase):
@@ -239,20 +254,18 @@ class Eval007SilentSamplingDrop(unittest.TestCase):
 
 
 class Eval008DuplicateTask(unittest.TestCase):
-    def test_single_record_cannot_have_duplicate_keys_in_results(self):
-        # JSON parsers normalize duplicates; the rule is defensible on
-        # a JSONL stream. Build a two-record JSONL body.
+    def test_two_records_with_differing_scores(self):
         rec_a = json.loads(_record())
         rec_a["results"] = {"boolq": {"acc": 0.7}}
         rec_b = json.loads(_record())
         rec_b["results"] = {"boolq": {"acc": 0.9}}
         body = json.dumps(rec_a) + "\n" + json.dumps(rec_b)
-        # Each record on its own doesn't duplicate; EVAL-008 is a
-        # per-record check for duplicates within one record's results
-        # (impossible via dict), so we instead cover the structural
-        # invariant: a dict-based results map cannot carry duplicates.
         ids = rule_ids(scan_string(body))
-        self.assertNotIn("EVAL-008", ids)
+        self.assertIn("EVAL-008", ids)
+
+    def test_two_records_with_the_same_score(self):
+        body = _record() + "\n" + _record()
+        self.assertNotIn("EVAL-008", rule_ids(scan_string(body)))
 
 
 class Eval009FutureTimestamp(unittest.TestCase):

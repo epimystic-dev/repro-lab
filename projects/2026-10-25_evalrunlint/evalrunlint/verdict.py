@@ -8,8 +8,9 @@ repro-lab/docs/CONVENTIONS.md:
   - only INFO findings, no HIGH/MEDIUM      -> NEEDS_ATTENTION (rc 1)
                                                if options.strict,
                                                else HEALTHY   (rc 0)
-  - no findings and at least one file read  -> HEALTHY         (rc 0)
-  - no files read                           -> UNKNOWN         (rc 1
+  - no findings and at least one result
+    record                                  -> HEALTHY         (rc 0)
+  - no result record                        -> UNKNOWN         (rc 1
                                                by default, rc 2 if
                                                options.strict)
 """
@@ -22,12 +23,12 @@ from .types import Finding, Options, Severity, Verdict
 
 
 def compute_verdict(
-    findings: List[Finding], files_scanned: int, options: Options
+    findings: List[Finding], records_judged: int, options: Options
 ) -> Verdict:
     highs = [f for f in findings if f.severity is Severity.HIGH]
     if highs:
         return Verdict.UNHEALTHY
-    if files_scanned == 0:
+    if records_judged == 0:
         return Verdict.UNKNOWN
     meds = [f for f in findings if f.severity is Severity.MEDIUM]
     if meds:

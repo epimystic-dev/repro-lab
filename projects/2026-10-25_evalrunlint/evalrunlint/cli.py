@@ -14,7 +14,7 @@ from typing import Optional, Sequence, TextIO
 from . import __version__
 from .report import write_json, write_text
 from .scanner import scan_paths
-from .types import Options, this_year
+from .types import Options, end_of_year, one_day_ahead, this_year
 from .verdict import exit_code
 
 
@@ -61,10 +61,17 @@ def _parse_argv(argv: Sequence[str]) -> argparse.Namespace:
         help="treat YEAR as 'current year' for future-date rules"
              " (default: the current year, from the system clock)",
     )
-    return p.parse_args(list(argv))
+    from . import ALL_RULES
+
+    args = p.parse_args(list(argv))
+    unknown = sorted((set(args.only) | set(args.disable))
+                     - {rule.id for rule in ALL_RULES})
+    if unknown:
+        p.error("unknown rule id: " + ", ".join(unknown))
+    return args
 
 
-def main(
+def _main(
     argv: Optional[Sequence[str]] = None,
     stdout: Optional[TextIO] = None,
     stderr: Optional[TextIO] = None,
@@ -79,6 +86,8 @@ def main(
         only=tuple(args.only),
         current_year=(this_year() if args.current_year is None
                       else args.current_year),
+        latest_time=(one_day_ahead() if args.current_year is None
+                     else end_of_year(args.current_year)),
     )
     result = scan_paths(args.paths, options)
     if args.json:
@@ -86,6 +95,17 @@ def main(
     else:
         write_text(result, stdout)
     return exit_code(result.verdict, options)
+
+
+def main(*args, **kwargs):
+    """Run the command. A crash exits with 2, because 1 means "warnings only"."""
+    try:
+        return _main(*args, **kwargs)
+    except Exception as exc:
+        text = ascii(str(exc))[1:-1]
+        sys.stderr.write("evalrunlint: internal error: %s: %s\n"
+                         % (type(exc).__name__, text))
+        return 2
 
 
 __all__ = ["main"]

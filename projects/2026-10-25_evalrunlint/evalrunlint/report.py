@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import TextIO
 
-from .types import ScanResult, Severity
+from .types import ScanResult, Severity, Verdict
 
 
 _SEVERITY_ORDER = (Severity.HIGH, Severity.MEDIUM, Severity.INFO)
@@ -29,15 +29,19 @@ def _visible(text: str) -> str:
     return "".join(out)
 
 
-def write_text(result: ScanResult, stream: TextIO) -> None:
-    if not result.findings:
-        stream.write(
-            "evalrunlint: " + result.verdict.value
+def _summary(result: ScanResult) -> str:
+    line = ("evalrunlint: " + result.verdict.value
             + "; files=" + str(result.files_scanned)
-            + " records=" + str(result.records_scanned)
-            + " findings=0\n"
-        )
-        return
+            + " records=" + str(result.records_scanned))
+    if result.files_skipped:
+        line += " skipped=" + str(result.files_skipped)
+    line += " findings=" + str(len(result.findings))
+    if result.verdict is Verdict.UNKNOWN:
+        line += "; no result record was checked"
+    return line + "\n"
+
+
+def write_text(result: ScanResult, stream: TextIO) -> None:
     by_sev = {s: [f for f in result.findings if f.severity is s]
               for s in _SEVERITY_ORDER}
     for sev in _SEVERITY_ORDER:
@@ -55,12 +59,7 @@ def write_text(result: ScanResult, stream: TextIO) -> None:
                 stream.write("    hint: " + _visible(f.hint) + "\n")
             if f.citation:
                 stream.write("    cite: " + _visible(f.citation) + "\n")
-    stream.write(
-        "evalrunlint: " + result.verdict.value
-        + "; files=" + str(result.files_scanned)
-        + " records=" + str(result.records_scanned)
-        + " findings=" + str(len(result.findings)) + "\n"
-    )
+    stream.write(_summary(result))
 
 
 def write_json(result: ScanResult, stream: TextIO) -> None:

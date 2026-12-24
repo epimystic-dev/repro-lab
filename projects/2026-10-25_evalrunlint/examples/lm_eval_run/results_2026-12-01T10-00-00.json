@@ -1,0 +1,82 @@
+{
+  "results": {
+    "arc_challenge": {
+      "alias": "arc_challenge",
+      "acc,none": 0.53,
+      "acc_stderr,none": 0.0146,
+      "acc_norm,none": 0.56,
+      "acc_norm_stderr,none": 0.0145
+    },
+    "gsm8k": {
+      "alias": "gsm8k",
+      "exact_match,strict-match": 0.41,
+      "exact_match_stderr,strict-match": 0.0135,
+      "exact_match,flexible-extract": 0.44,
+      "exact_match_stderr,flexible-extract": 0.0137
+    }
+  },
+  "group_subtasks": {
+    "arc_challenge": [],
+    "gsm8k": []
+  },
+  "configs": {
+    "arc_challenge": {
+      "task": "arc_challenge",
+      "output_type": "multiple_choice",
+      "num_fewshot": 25
+    },
+    "gsm8k": {
+      "task": "gsm8k",
+      "output_type": "generate_until",
+      "num_fewshot": 5,
+      "generation_kwargs": {
+        "until": [
+          "Question:"
+        ],
+        "do_sample": false,
+        "temperature": 0.0
+      }
+    }
+  },
+  "versions": {
+    "arc_challenge": 1.0,
+    "gsm8k": 3.0
+  },
+  "n-shot": {
+    "arc_challenge": 25,
+    "gsm8k": 5
+  },
+  "n-samples": {
+    "arc_challenge": {
+      "original": 1172,
+      "effective": 1172
+    },
+    "gsm8k": {
+      "original": 1319,
+      "effective": 1319
+    }
+  },
+  "config": {
+    "model": "hf",
+    "model_args": "pretrained=org/model,revision=main,dtype=bfloat16",
+    "model_revision": "main",
+    "model_sha": "0f3bd4ad1e9d8e1f2a3b4c5d6e7f8091a2b3c4d5",
+    "batch_size": "8",
+    "device": "cuda:0",
+    "limit": null,
+    "bootstrap_iters": 100000,
+    "gen_kwargs": null,
+    "random_seed": 0,
+    "numpy_seed": 1234,
+    "torch_seed": 1234,
+    "fewshot_seed": 1234
+  },
+  "git_hash": "4c1d2e3f",
+  "date": 1796119200.25,
+  "model_source": "hf",
+  "model_name": "org/model",
+  "model_name_sanitized": "org__model",
+  "start_time": 620979.87,
+  "end_time": 624001.52,
+  "total_evaluation_time_seconds": "3021.65"
+}

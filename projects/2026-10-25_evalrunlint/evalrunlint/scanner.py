@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import os
-from typing import Iterable
+from typing import Iterable, Iterator, Tuple
 
-from .parser import parse_file
-from .rules import run_all
-from .types import Finding, Options, ScanResult, Severity, Verdict
+from .layouts import ParsedFile, parse_file
+from .parser import has_result
+from .rules import run_across, run_file
+from .types import Finding, Options, ScanResult, Severity
 from .verdict import compute_verdict
 
 
@@ -19,64 +20,100 @@ def _plausible(name: str) -> bool:
     return any(base.endswith(ext) for ext in _PLAUSIBLE_EXTS)
 
 
+def _scan(files: Iterable[Tuple[ParsedFile, bool]], options: Options
+          ) -> ScanResult:
+    """Judge parsed files; the flag says that the user named the file."""
+    result = ScanResult()
+    parsed = []
+    for f, named in files:
+        parsed.append(f)
+        result.findings.extend(run_file(f, options, named))
+        result.records_scanned += sum(has_result(rec) for rec in f.records)
+        if f.foreign and not named:
+            result.files_skipped += 1
+        else:
+            result.files_scanned += 1
+        if f.layout is not None:
+            result.layouts[f.path] = f.layout
+    result.findings.extend(run_across(parsed, options))
+    return result
+
+
+def _finish(result: ScanResult, options: Options) -> ScanResult:
+    result.findings.sort(key=lambda f: (f.path, f.line, f.rule_id))
+    result.verdict = compute_verdict(
+        result.findings, result.records_scanned, options)
+    return result
+
+
 def scan_text(content: str, path: str, options: Options) -> ScanResult:
-    findings = run_all(content, path, options)
-    records, _err = parse_file(content)
-    r = ScanResult(
-        findings=findings,
-        files_scanned=1,
-        records_scanned=len(records),
+    return _finish(_scan([(parse_file(content, path), True)], options),
+                   options)
+
+
+def _read(path: str) -> ParsedFile:
+    """Read and parse one file. May raise OSError."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    try:
+        return parse_file(raw.decode("utf-8-sig"), path)
+    except UnicodeDecodeError as e:
+        line = raw[:e.start].count(b"\n") + 1
+    parsed = parse_file(raw.decode("utf-8-sig", errors="replace"), path)
+    if not parsed.foreign:
+        parsed.problems.append(
+            (line, "the file is not valid UTF-8, first at line %d" % line))
+    return parsed
+
+
+def _unreadable(path: str, e: OSError) -> Finding:
+    return Finding(
+        rule_id="EVAL-000",
+        severity=Severity.HIGH,
+        message="cannot read file: " + str(e),
+        subject="",
+        line=0,
+        path=path,
+        hint="",
+        citation="",
     )
-    r.verdict = compute_verdict(findings, r.files_scanned, options)
-    return r
+
+
+def _candidates(paths: Iterable[str]) -> Iterator[Tuple[str, bool]]:
+    """Every file to read, and whether the user named it."""
+    for p in paths:
+        if not os.path.isdir(p):
+            yield p, True
+            continue
+        for root, dirs, files in os.walk(p):
+            # The order decides which of two scores is called the first.
+            dirs.sort()
+            for name in sorted(files):
+                if _plausible(name):
+                    yield os.path.join(root, name), False
 
 
 def scan_file(path: str, options: Options) -> ScanResult:
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            content = f.read()
+        parsed = _read(path)
     except OSError as e:
-        return ScanResult(
-            findings=[Finding(
-                rule_id="EVAL-000",
-                severity=Severity.HIGH,
-                message="cannot read file: " + str(e),
-                subject="",
-                line=0,
-                path=path,
-                hint="",
-                citation="",
-            )],
-            files_scanned=0,
-            records_scanned=0,
-            verdict=Verdict.UNHEALTHY,
-            error=str(e),
-        )
-    return scan_text(content, path, options)
+        result = ScanResult(findings=[_unreadable(path, e)], error=str(e))
+        return _finish(result, options)
+    return _finish(_scan([(parsed, True)], options), options)
 
 
 def scan_paths(paths: Iterable[str], options: Options) -> ScanResult:
-    merged = ScanResult()
-    for p in paths:
-        if os.path.isdir(p):
-            for root, _dirs, files in os.walk(p):
-                for name in files:
-                    full = os.path.join(root, name)
-                    if _plausible(full):
-                        r = scan_file(full, options)
-                        merged.findings.extend(r.findings)
-                        merged.files_scanned += r.files_scanned
-                        merged.records_scanned += r.records_scanned
-        else:
-            r = scan_file(p, options)
-            merged.findings.extend(r.findings)
-            merged.files_scanned += r.files_scanned
-            merged.records_scanned += r.records_scanned
-    merged.verdict = compute_verdict(
-        merged.findings, merged.files_scanned, options,
-    )
-    merged.findings.sort(key=lambda f: (f.path, f.line, f.rule_id))
-    return merged
+    """Read all files first, because some rules compare records of several."""
+    files = []
+    unreadable = []
+    for path, named in _candidates(paths):
+        try:
+            files.append((_read(path), named))
+        except OSError as e:
+            unreadable.append(_unreadable(path, e))
+    result = _scan(files, options)
+    result.findings.extend(unreadable)
+    return _finish(result, options)
 
 
 __all__ = ["scan_text", "scan_file", "scan_paths"]

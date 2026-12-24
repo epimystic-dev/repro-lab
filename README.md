@@ -38,7 +38,7 @@ Each folder has its own README, tests and LICENSE; click through for install and
 | [nbexport](projects/2026-10-25_nbexport/) | Lint Jupyter notebooks for execution-order defects and emit a .py script in linear or recorded execution order. | cli |
 | [blankcheck](projects/2026-12-23_blankcheck/) | Says what the averages in a CSV, TSV or JSON Lines results table did with the empty cells and the zeros, and whether the order of two averages holds on the cells they share. | linter |
 
-*The radar publishes weekly; artifacts land across the week.*
+*Radar entries are dated files in [research-radar/](research-radar/).*
 
 ## How it is made (and what that means)
 

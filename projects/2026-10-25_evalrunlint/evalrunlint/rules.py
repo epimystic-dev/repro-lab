@@ -31,11 +31,11 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .layouts import GENERIC, LM_EVAL, ParsedFile, parse_file
+from .layouts import GENERIC, LM_EVAL, ParsedFile, compare_tasks, parse_file
 from .parser import (
     COUNT_FIELDS, MAIN_SCORES, HarnessRecord, beside_scores, beside_tasks,
     has_empty_results, is_error_bar, is_movable_ref, is_number, named_scores,
-    split_score_name,
+    scored_tasks, split_score_name,
 )
 from .types import Finding, Options, Severity
 
@@ -204,7 +204,40 @@ def _contradicting_fewshot(records, options, path):
                     + ", ".join(k + "=" + str(v)
                                 for k, v in sorted(stated.items())),
                     task))
+        run = rec.run_fewshot
+        said = ", ".join(k + "=" + str(v) for k, v in sorted(run.items()))
+        if len(set(run.values())) > 1 and run not in rec.fewshot.values():
+            out.append(_fewshot_finding(
+                rec, "the whole run has different few-shot counts: " + said,
+                "num_fewshot"))
+        against = _against_the_run(rec)
+        if against:
+            out.append(_fewshot_finding(
+                rec, "the few-shot count of the whole run (" + said
+                + ") is not that of its tasks: " + ", ".join(
+                    task + " " + "/".join(map(str, _fewshot_of(rec, task)))
+                    for task in against), "num_fewshot"))
     return out
+
+
+def _against_the_run(rec: HarnessRecord) -> List[str]:
+    """Tasks whose few-shot count contradicts the one for the whole run.
+
+    For lm-eval-harness that count is an option which replaces the count of
+    each task, except where the task sets it to zero. Elsewhere it may be a
+    default, which is wrong only if no task used it. Examples that are
+    written into the prompt of a task are there in any case.
+    """
+    run = set(rec.run_fewshot.values())
+    if not run:
+        return []
+    other = [t for t in sorted(rec.fewshot)
+             if run.isdisjoint(_fewshot_of(rec, t))]
+    if rec.layout == LM_EVAL:
+        other = [t for t in other if _fewshot_of(rec, t) != (0,)]
+    elif len(other) < len(rec.fewshot):
+        return []
+    return [t for t in other if t not in rec.prompt_fewshot]
 
 
 def _fewshot_finding(rec: HarnessRecord, message: str, subject: str
@@ -278,6 +311,9 @@ def _mixed_fewshot(records, options, path):
             counts = _fewshot_of(rec, task)
             if len(counts) == 1:
                 by_count.setdefault(counts[0], []).append(task)
+        run = set(rec.run_fewshot.values())
+        if by_count and len(run) == 1 and not _against_the_run(rec):
+            by_count.setdefault(run.pop(), ["the run as a whole"])
         if len(by_count) > 1:
             out.append(Finding(
                 rule_id="EVAL-016",
@@ -649,17 +685,16 @@ def _n_samples_nonpositive(records, options, path):
 def _declared_tasks_truncated(records, options, path):
     out: List[Finding] = []
     for rec in records:
-        if not rec.tasks_declared or not (
-                rec.results or has_empty_results(rec.raw)):
+        if not (rec.results or has_empty_results(rec.raw)):
             continue
-        reported = set(rec.tasks_reported)
-        missing = [t for t in rec.tasks_declared if t not in reported]
+        declared, missing = compare_tasks(rec)
         if missing:
             out.append(Finding(
                 rule_id="EVAL-012",
                 severity=Severity.HIGH,
-                message=("declared " + str(len(rec.tasks_declared)) +
-                         " tasks, reported " + str(len(reported)) +
+                message=("declared " + str(len(declared)) +
+                         " tasks, reported " +
+                         str(len(declared) - len(missing)) +
                          "; missing: " + ",".join(sorted(missing)[:3])),
                 subject=",".join(sorted(missing)[:3]),
                 line=rec.source_line,
@@ -675,7 +710,8 @@ def _enable_thinking_on_mc(records, options, path):
     out: List[Finding] = []
     for rec in records:
         et = rec.enable_thinking
-        if et in (None, False, "false", "False", 0):
+        # Model arguments are texts.
+        if not et or str(et).strip().lower() in ("false", "none", "no", "0"):
             continue
         for task_name in rec.tasks_reported:
             if _multiple_choice_task(task_name):
@@ -702,13 +738,13 @@ def _error_but_score(records, options, path):
     for rec in records:
         if not rec.error_fields_present:
             continue
-        for task_name, body in rec.results.items():
-            if not isinstance(body, dict):
-                continue
-            if any(task == task_name and metric in MAIN_SCORES
-                   for task, metric, _filter in rec.scores):
-                task_errors = [k for (t, k) in rec.error_fields_present
-                               if t == task_name or t == ""]
+        scored = scored_tasks(rec)
+        errors: Dict[str, List[str]] = {}
+        for task_name, field_name in rec.error_fields_present:
+            errors.setdefault(task_name, []).append(field_name)
+        for task_name in rec.results:
+            if task_name in scored:
+                task_errors = errors.get(task_name, []) + errors.get("", [])
                 if task_errors:
                     out.append(Finding(
                         rule_id="EVAL-014",
@@ -771,7 +807,8 @@ REGISTRY: List[Rule] = [
          _partial_run),
     Rule("EVAL-004", Severity.HIGH,
          "inconsistent few-shot",
-         "the same task has two different few-shot counts",
+         "the same task has two different few-shot counts, or the count for"
+         " the whole run is not that of its tasks",
          "lm-eval-harness per-task fewshot config",
          _contradicting_fewshot),
     Rule("EVAL-005", Severity.MEDIUM,

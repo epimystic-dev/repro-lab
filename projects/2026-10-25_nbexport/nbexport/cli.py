@@ -9,22 +9,23 @@ Two usage shapes:
   - Default: scan one or more notebooks and report ordering defects.
   - ``--emit-script linear|executed``: additionally write a .py file
     with the cells in the chosen order. A file that this tool did not
-    write is replaced only with ``--force``, and the exit code is the
-    higher of the linter's and the exporter's.
+    write is replaced only with ``--force``, unless it is empty. The
+    exit code is the higher of the linter's and the exporter's.
 """
 
 from __future__ import annotations
 
 import argparse
+import io
 import os
 import sys
-from typing import List, Optional, Sequence, TextIO, Tuple
+from typing import Dict, List, Optional, Sequence, TextIO, Tuple
 
 from . import ALL_RULES, __version__
 from .export import SCRIPT_MARK, export_script
 from .notebook import parse_notebook, read_text
 from .report import _visible, write_json, write_text
-from .scanner import scan_paths
+from .scanner import describe, scan_paths
 from .types import ExportError, Options
 from .verdict import exit_code
 
@@ -98,15 +99,55 @@ def _parse_argv(argv: Sequence[str]) -> argparse.Namespace:
 
 
 def _is_foreign(path: str) -> bool:
-    """True for an existing file that this tool did not write.
+    """True for an existing file with text that this tool did not write.
 
-    Devices and pipes hold nothing that could be lost.
+    Devices, pipes and empty files hold nothing that could be lost. The
+    file is read, because the size of a special file can be 0 although
+    it has text.
     """
     if not os.path.isfile(path):
         return False
     mark = SCRIPT_MARK.encode("ascii")
     with open(path, "rb") as f:
-        return f.read(len(mark)) != mark
+        return f.read(len(mark)) not in (b"", mark)
+
+
+def _overwrite(path: str, data: bytes) -> None:
+    with open(path, "r+b") as f:
+        f.write(data)
+        f.truncate()
+
+
+def _write_script(path: str, data: bytes) -> None:
+    """Write a script, or leave the one that is there as it is.
+
+    An existing file is not emptied first: on a full disk its old text
+    still has its place and is put back. It is written in place, so that
+    links and permissions stay.
+    """
+    if not os.path.isfile(path):
+        with open(path, "wb") as f:
+            f.write(data)
+        return
+    with open(path, "rb") as f:
+        old = f.read()
+    try:
+        _overwrite(path, data)
+    except BaseException:
+        _overwrite(path, old)
+        raise
+
+
+def _tell(stderr: TextIO, text: str) -> int:
+    """Write messages to stderr. Returns 2 when nobody can read them."""
+    try:
+        stderr.write(text)
+    except Exception:
+        # As in main(): Python must not flush it again at exit.
+        if stderr is sys.stderr:
+            sys.stderr = None
+        return 2
+    return 0
 
 
 def _write_stdout(script: str, stdout: TextIO) -> None:
@@ -138,11 +179,12 @@ def _written_from(path: str, out_path: str,
 
 
 def _emit(path: str, args: argparse.Namespace, stdout: TextIO,
-          stderr: TextIO, written: List[Tuple[str, str]]
-          ) -> Tuple[int, List[ExportError]]:
+          stderr: TextIO, written: List[Tuple[str, str]],
+          refused: Dict[str, str]) -> Tuple[int, List[ExportError]]:
     """Write the script of one notebook. Returns 0, 1 when a cell does
     not parse, or 2 when no script was written. ``written`` collects the
-    notebook and the target of each script of this run."""
+    notebook and the target of each script of this run; ``refused`` holds
+    why the scan could not judge a notebook."""
     def fail(message: str) -> Tuple[int, List[ExportError]]:
         stderr.write("nbexport: " + _visible(message) + "\n")
         return 2, []
@@ -160,6 +202,8 @@ def _emit(path: str, args: argparse.Namespace, stdout: TextIO,
     nb = parse_notebook(content)
     if nb.parse_error:
         return fail("cannot parse " + path + ": " + nb.parse_error)
+    if path in refused:
+        return fail(path + ": " + refused[path] + "; no script was written")
     script, broken = export_script(nb, args.emit_script)
     if args.output == "-":
         _write_stdout(script, stdout)
@@ -181,10 +225,10 @@ def _emit(path: str, args: argparse.Namespace, stdout: TextIO,
                 return fail(out_path + " exists and was not written by"
                             " nbexport; nothing was written. --force"
                             " overwrites it")
-            with open(out_path, "wb") as f:
-                # A lone surrogate has no UTF-8 form. Its cell does not
-                # parse and is reported below.
-                f.write(script.encode("utf-8", "backslashreplace"))
+            # A lone surrogate has no UTF-8 form. Its cell does not parse
+            # and is reported below.
+            _write_script(out_path,
+                          script.encode("utf-8", "backslashreplace"))
             written.append((path, out_path))
         except OSError as e:
             return fail("cannot write " + out_path + ": " + str(e))
@@ -214,9 +258,21 @@ def _main(
     code = exit_code(result.verdict, options)
     if args.emit_script is not None:
         written: List[Tuple[str, str]] = []
+        refused = {f.path: f.message for f in result.findings
+                   if f.rule_id == "NBX-000"}
         for path in args.paths:
-            emitted, broken = _emit(path, args, stdout, stderr, written)
+            messages = io.StringIO()
+            try:
+                emitted, broken = _emit(path, args, stdout, messages, written,
+                                        refused)
+            except Exception as e:
+                # The other notebooks are still exported.
+                messages.write("nbexport: " + _visible(
+                    "cannot export " + path + ": " + describe(e)) + "\n")
+                emitted, broken = 2, []
             code = max(code, emitted)
+            if messages.getvalue():
+                code = max(code, _tell(stderr, messages.getvalue()))
             result.export_errors.extend(broken)
     if args.json:
         write_json(result, stdout)
@@ -225,13 +281,27 @@ def _main(
     return code
 
 
-def main(*args, **kwargs):
+def main(
+    argv: Optional[Sequence[str]] = None,
+    stdout: Optional[TextIO] = None,
+    stderr: Optional[TextIO] = None,
+) -> int:
     """Run the command. A crash exits with 2, because 1 means "warnings only"."""
     try:
-        return _main(*args, **kwargs)
+        return _main(argv, stdout, stderr)
     except Exception as exc:
-        text = ascii(str(exc))[1:-1]
-        sys.stderr.write("nbexport: internal error: %s: %s\n" % (type(exc).__name__, text))
+        try:
+            text = ascii(str(exc))[1:-1]
+        except Exception:
+            text = "(no message)"
+        err = stderr if stderr is not None else sys.stderr
+        try:
+            err.write("nbexport: internal error: %s: %s\n" % (type(exc).__name__, text))
+        except Exception:
+            # stderr is closed or full; the exit code still counts. Python would
+            # flush sys.stderr again at exit and end with 120.
+            if err is sys.stderr:
+                sys.stderr = None
         return 2
 
 

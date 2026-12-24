@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import os
-from typing import Iterable, Iterator, Tuple
+from typing import Callable, Iterable, Iterator, List, Tuple
 
+from ._walk import walk
 from .layouts import ParsedFile, parse_file
 from .parser import has_result
 from .rules import run_across, run_file
@@ -26,16 +27,28 @@ def _scan(files: Iterable[Tuple[ParsedFile, bool]], options: Options
     result = ScanResult()
     parsed = []
     for f, named in files:
+        try:
+            findings = run_file(f, options, named)
+            records = sum(has_result(rec) for rec in f.records)
+        except Exception as e:
+            # Whatever goes wrong with one file, the others are still judged.
+            result.findings.append(
+                _unreadable(f.path, "cannot check file: " + _reason(e)))
+            continue
         parsed.append(f)
-        result.findings.extend(run_file(f, options, named))
-        result.records_scanned += sum(has_result(rec) for rec in f.records)
+        result.findings.extend(findings)
+        result.records_scanned += records
         if f.foreign and not named:
             result.files_skipped += 1
         else:
             result.files_scanned += 1
         if f.layout is not None:
             result.layouts[f.path] = f.layout
-    result.findings.extend(run_across(parsed, options))
+    try:
+        result.findings.extend(run_across(parsed, options))
+    except Exception as e:
+        result.findings.append(_unreadable(
+            "(all files)", "cannot compare the files: " + _reason(e)))
     return result
 
 
@@ -66,26 +79,38 @@ def _read(path: str) -> ParsedFile:
     return parsed
 
 
-def _unreadable(path: str, e: OSError) -> Finding:
+def _reason(e: Exception) -> str:
+    try:
+        text = str(e)
+    except Exception:
+        text = "(no message)"
+    return text if isinstance(e, OSError) else type(e).__name__ + ": " + text
+
+
+def _unreadable(path: str, message: str, hint: str = "") -> Finding:
     return Finding(
         rule_id="EVAL-000",
         severity=Severity.HIGH,
-        message="cannot read file: " + str(e),
+        message=message,
         subject="",
         line=0,
         path=path,
-        hint="",
+        hint=hint,
         citation="",
     )
 
 
-def _candidates(paths: Iterable[str]) -> Iterator[Tuple[str, bool]]:
-    """Every file to read, and whether the user named it."""
+def _candidates(paths: Iterable[str], locked: Callable[[OSError], None]
+                ) -> Iterator[Tuple[str, bool]]:
+    """Every file to read, and whether the user named it.
+
+    ``locked`` gets the error of each folder that cannot be listed.
+    """
     for p in paths:
         if not os.path.isdir(p):
             yield p, True
             continue
-        for root, dirs, files in os.walk(p):
+        for root, dirs, files in walk(p, locked):
             # The order decides which of two scores is called the first.
             dirs.sort()
             for name in sorted(files):
@@ -96,8 +121,10 @@ def _candidates(paths: Iterable[str]) -> Iterator[Tuple[str, bool]]:
 def scan_file(path: str, options: Options) -> ScanResult:
     try:
         parsed = _read(path)
-    except OSError as e:
-        result = ScanResult(findings=[_unreadable(path, e)], error=str(e))
+    except Exception as e:
+        result = ScanResult(
+            findings=[_unreadable(path, "cannot read file: " + _reason(e))],
+            error=_reason(e))
         return _finish(result, options)
     return _finish(_scan([(parsed, True)], options), options)
 
@@ -105,12 +132,19 @@ def scan_file(path: str, options: Options) -> ScanResult:
 def scan_paths(paths: Iterable[str], options: Options) -> ScanResult:
     """Read all files first, because some rules compare records of several."""
     files = []
-    unreadable = []
-    for path, named in _candidates(paths):
+    unreadable: List[Finding] = []
+
+    def locked(e: OSError) -> None:
+        unreadable.append(_unreadable(
+            e.filename, "cannot read folder: " + _reason(e),
+            "if this is expected, name the files instead of the folder"))
+
+    for path, named in _candidates(paths, locked):
         try:
             files.append((_read(path), named))
-        except OSError as e:
-            unreadable.append(_unreadable(path, e))
+        except Exception as e:
+            unreadable.append(
+                _unreadable(path, "cannot read file: " + _reason(e)))
     result = _scan(files, options)
     result.findings.extend(unreadable)
     return _finish(result, options)

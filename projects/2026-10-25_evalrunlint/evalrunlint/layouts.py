@@ -33,8 +33,9 @@ from .parser import (
     _SAMPLING_FIELDS, TASK_BLOCKS, HarnessRecord, _coerce_model_args,
     _collect_results, _collect_seeds, _collect_timestamps, _extract_revision,
     _first_present, as_dict, as_text, bare_task, collect_counts,
-    collect_groups, collect_scores, collect_settings, collect_task_setup,
-    normalize_record, unread_fields, without_run_fields,
+    collect_errors, collect_groups, collect_scores, collect_settings,
+    collect_task_setup, collect_thinking, holds_value, normalize_record,
+    unread_fields, without_count, without_run_fields,
 )
 
 
@@ -168,16 +169,14 @@ def _lighteval(obj: Dict[str, Any], line: int) -> HarnessRecord:
         limit=cfg.get("max_samples"),
         results=results,
         scores=collect_scores(results),
-        # The two blocks spell the name of a task differently, so the tasks
-        # are compared only if there is no result at all.
-        tasks_declared=[] if results else list(
-            as_dict(obj.get("config_tasks"))),
         tasks_reported=list(results),
         groups=collect_groups(obj, list(results)),
         sample_counts=collect_counts(
             obj.get("config_tasks"), "original_num_docs",
             "effective_num_docs"),
+        enable_thinking=collect_thinking([cfg, model, generation]),
         harness_git=harness,
+        error_fields_present=collect_errors(obj, "results"),
         timestamp_fields=_collect_timestamps(cfg),
         settings=_lighteval_settings(obj),
     )
@@ -185,6 +184,51 @@ def _lighteval(obj: Dict[str, Any], line: int) -> HarnessRecord:
         rec, obj.get("config_tasks"), obj.get("versions"),
         _lighteval_hashes(obj), bare=bare_task)
     return rec
+
+
+def compare_tasks(rec: HarnessRecord) -> Tuple[List[str], List[str]]:
+    """The tasks that a record declares, and those of them without a result.
+
+    An entry without any value is no result, except for a group of tasks,
+    which need not have a score of its own.
+
+    LightEval spells the name of a task differently in its two blocks. A
+    result whose name is configured counts for that task only. Any other
+    counts for the tasks of the same name in the same group, or in any group
+    if one of the two names has none. A result for ``mmlu:anatomy`` counts
+    for ``mmlu`` as well.
+    """
+    groups = set(as_dict(rec.raw.get("groups"))).union(
+        t for t, members in as_dict(rec.raw.get("group_subtasks")).items()
+        if members)
+    errors = set(rec.error_fields_present)
+    reported = [t for t, body in rec.results.items() if t in groups
+                or holds_value({k: v for k, v in body.items()
+                                if (t, k) not in errors})]
+    if rec.layout != LIGHTEVAL:
+        found = set(reported)
+        return rec.tasks_declared, [
+            t for t in rec.tasks_declared if t not in found]
+    declared = list(as_dict(rec.raw.get("config_tasks")))
+    missing, left = declared, reported
+    for spelling in (str, without_count):
+        wanted = set(map(spelling, missing))
+        found = wanted.intersection(map(spelling, left))
+        missing = [t for t in missing if spelling(t) not in found]
+        left = [t for t in left if spelling(t) not in found]
+    names = set()
+    for group, task in map(_group_and_task, left):
+        for name in (task, task.split(":")[0]):
+            names.update([(group, name), ("any", name)])
+    return declared, [
+        t for t, (group, task) in zip(missing, map(_group_and_task, missing))
+        if names.isdisjoint([(group, task), ("", task)] if group
+                            else [("any", task)])]
+
+
+def _group_and_task(name: str) -> Tuple[str, str]:
+    group, _, task = without_count(name).rpartition("|")
+    return group, task
 
 
 def _sampling(options: Dict[str, Any]) -> Dict[str, Any]:
@@ -359,6 +403,7 @@ __all__ = [
     "GENERIC",
     "OTHER",
     "ParsedFile",
+    "compare_tasks",
     "detect",
     "normalize",
     "parse_file",

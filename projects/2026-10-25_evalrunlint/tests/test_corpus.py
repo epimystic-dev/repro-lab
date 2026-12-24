@@ -117,6 +117,57 @@ class NoSilentLoss(CorpusTest):
         self.assertEqual((r["ids"], r["rc"]), (["EVAL-000"], 2))
         self.assertEqual(list(r["layouts"]), [good])
 
+    def test_folder_that_cannot_be_listed(self):
+        self.write("a.json", _record(revision="main"))
+        self.write("locked/b.json", _record())
+        real = os.scandir
+
+        def scandir(path="."):
+            if os.path.abspath(path) in locked:
+                raise PermissionError(13, "Permission denied", path)
+            return real(path)
+
+        inner = os.path.join(self.dir, "locked")
+        for locked, ids in (([inner], ["EVAL-000", "EVAL-002"]),
+                            ([os.path.abspath(self.dir)], ["EVAL-000"])):
+            with mock.patch.object(os, "scandir", scandir):
+                r = self.scan_dir()
+            self.assertEqual((sorted(r["ids"]), r["rc"]), (ids, 2))
+            found = [f for f in r["findings"] if f["rule_id"] == "EVAL-000"][0]
+            self.assertEqual(os.path.abspath(found["path"]), locked[0])
+            self.assertIn("cannot read folder: ", found["message"])
+            self.assertIn("name the files", found["hint"])
+
+    def test_unexpected_error_in_one_file(self):
+        self.write("a.json", _record(revision="main"))
+        bad = self.write("b.json", _record())
+        from evalrunlint import scanner
+
+        class Unprintable(Exception):
+            def __str__(self):
+                raise RuntimeError("no text")
+
+        for name, at in (("_read", lambda x: x), ("run_file", lambda x: x.path)):
+            real = getattr(scanner, name)
+            for error, reason in ((RecursionError("deep"), "RecursionError: deep"),
+                                  (Unprintable(), "Unprintable: (no message)")):
+
+                def fail(first, *args):
+                    if at(first) == bad:
+                        raise error
+                    return real(first, *args)
+
+                with self.subTest(name, reason=reason), \
+                        mock.patch.object(scanner, name, fail):
+                    r = self.scan_dir()
+                    self.assertEqual((sorted(r["ids"]), r["rc"]),
+                                     (["EVAL-000", "EVAL-002"], 2))
+                    found = [f for f in r["findings"] if f["path"] == bad]
+                    self.assertIn(reason, found[0]["message"])
+        with mock.patch.object(scanner, "run_across", side_effect=ValueError("x")):
+            r = self.scan_dir()
+        self.assertEqual((sorted(r["ids"]), r["rc"]), (["EVAL-000", "EVAL-002"], 2))
+
 
 class NoScore(CorpusTest):
     """A result block without any result is not a healthy result."""
@@ -450,7 +501,8 @@ class AnotherSetting(CorpusTest):
                 self.write("a.json", a)
                 self.write("b.json", changed)
                 ids = self.scan_dir("--disable", "EVAL-003",
-                                    "--disable", "EVAL-005")["ids"]
+                                    "--disable", "EVAL-005",
+                                    "--disable", "EVAL-012")["ids"]
                 self.assertEqual(ids, expected)
 
     def pair(self, name: str, *score: str) -> tuple:

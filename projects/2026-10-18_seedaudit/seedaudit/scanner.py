@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from typing import Iterable
 
+from ._walk import walk
 from .analyzer import analyze
 from .rules import run_all
 from .types import Finding, Options, ScanResult, Severity, Verdict
@@ -42,33 +43,50 @@ def scan_text(content: str, path: str, options: Options) -> ScanResult:
     return r
 
 
+def _unreadable(path: str, message: str, reason: str) -> ScanResult:
+    return ScanResult(
+        findings=[Finding(
+            rule_id="SEED-000",
+            severity=Severity.HIGH,
+            message=message + reason,
+            subject="",
+            line=0,
+            path=path,
+        )],
+        files_scanned=0,
+        calls_scanned=0,
+        verdict=Verdict.UNHEALTHY,
+        error=reason,
+    )
+
+
 def scan_file(path: str, options: Options) -> ScanResult:
     try:
         with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
             content = f.read()
+        return scan_text(content, path, options)
     except OSError as e:
-        return ScanResult(
-            findings=[Finding(
-                rule_id="SEED-000",
-                severity=Severity.HIGH,
-                message="cannot read file: " + str(e),
-                subject="",
-                line=0,
-                path=path,
-            )],
-            files_scanned=0,
-            calls_scanned=0,
-            verdict=Verdict.UNHEALTHY,
-            error=str(e),
-        )
-    return scan_text(content, path, options)
+        return _unreadable(path, "cannot read file: ", str(e))
+    except Exception as e:
+        # Whatever goes wrong with one file, the others are still scanned.
+        try:
+            reason = type(e).__name__ + ": " + str(e)
+        except Exception:
+            reason = type(e).__name__ + ": (no message)"
+        return _unreadable(path, "cannot check file: ", reason)
 
 
 def scan_paths(paths: Iterable[str], options: Options) -> ScanResult:
     merged = ScanResult()
+
+    def locked(e: OSError) -> None:
+        # os.walk() skips a folder that it cannot list without a word.
+        merged.findings.extend(_unreadable(
+            e.filename, "cannot read folder: ", str(e)).findings)
+
     for p in paths:
         if os.path.isdir(p):
-            for root, _dirs, files in os.walk(p):
+            for root, _dirs, files in walk(p, locked):
                 for name in files:
                     full = os.path.join(root, name)
                     if _is_python(full):

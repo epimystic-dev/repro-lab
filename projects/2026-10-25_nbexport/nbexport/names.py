@@ -216,7 +216,7 @@ def _function_names(node: ast.AST, lines: Sequence[str]
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             table = symtable.symtable(source, "<cell>", "exec")
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
+    except (SyntaxError, ValueError):
         return frozenset(), frozenset()
     for inner in _tables(table):
         for symbol in inner.get_symbols():

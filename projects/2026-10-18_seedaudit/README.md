@@ -42,8 +42,9 @@ Nine rules, every one grounded in public documentation:
 | SEED-008 | **HIGH** | `random.seed`, `np.random.seed`, `np.random.default_rng`, `np.random.RandomState` or `random.Random` invoked with no argument or an explicit `None`, and not seeded afterwards with `.seed(value)` - the stdlib and NumPy docs say the RNG state is drawn from fresh system entropy, so nothing is reproducibly seeded even though it looks like it | Python stdlib `random` docs; NumPy `numpy.random` and `default_rng` docs |
 | SEED-009 | MEDIUM | random scikit-learn split without `random_state` while NumPy's global generator is seeded - the split changes if any other code draws from NumPy first | scikit-learn glossary, `random_state` |
 
-A file that cannot be read or parsed is reported as SEED-000 (**HIGH**).
-SEED-000 cannot be disabled.
+A file that cannot be read, parsed or checked is reported as SEED-000
+(**HIGH**), and so is a folder that cannot be listed. The other files are
+still scanned. SEED-000 cannot be disabled.
 
 ### What counts as seeded
 
@@ -215,7 +216,12 @@ affiliated with or endorsed by the authors of any such tool.
 - **0.2.1** - An internal error exits 2 with one line on stderr. It ended in
   a traceback and exit code 1 before, which means "warnings only". Building
   from source needs setuptools 77.0.3 or later, because the package states
-  its licence in the current form. The rules and reports are unchanged.
+  its licence in the current form. A folder that cannot be listed is reported
+  as SEED-000 and exits 2; it was skipped silently before. If that is expected,
+  name the files instead of the folder. Symbolic links to folders are not
+  followed, and a folder that a Windows junction leads to is read once. An
+  unexpected error in one file is reported the same way and no longer ends the
+  scan of the others. The other rules and the report format are unchanged.
 - **0.2.0** - Seeds are tracked separately for each library. **Scripts that
   passed before can show new findings**: seeding one library no longer
   silences calls to another. Every change in default behaviour:

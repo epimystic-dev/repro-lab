@@ -13,7 +13,7 @@ import unittest
 
 from tests.support import rule_ids, scan_string
 
-from evalrunlint.layouts import detect, normalize, parse_file
+from evalrunlint.layouts import compare_tasks, detect, normalize, parse_file
 from evalrunlint.types import Options
 
 
@@ -140,6 +140,33 @@ class LmEval(unittest.TestCase):
         message = _message(self.rec, "EVAL-004")
         self.assertIn("configs.gsm8k.num_fewshot=5", message)
         self.assertIn("n-shot.gsm8k=8", message)
+
+    def test_count_given_for_the_whole_run(self):
+        # As an option it replaces the count of every task but a zero.
+        gsm8k, arc = (self.rec["configs"][t]
+                      for t in ("gsm8k", "arc_challenge"))
+        for block in (self.rec, self.config):
+            block["num_fewshot"] = 25
+            message = _message(self.rec, "EVAL-004")
+            self.assertIn("num_fewshot=25) is not that of its tasks: gsm8k 5",
+                          message)
+            self.assertNotIn("arc_challenge", message)
+            block["num_fewshot"] = None
+        self.config["num_fewshot"] = 5
+        for task in (gsm8k, arc):
+            task["num_fewshot"] = 0
+        self.rec["n-shot"] = {"gsm8k": 0, "arc_challenge": 0}
+        self.assertNotIn("EVAL-004", _ids(self.rec))
+        self.assertIn("0 for arc_challenge, gsm8k; 5 for the run as a whole",
+                      _message(self.rec, "EVAL-016"))
+        # Examples written into the prompt stay there.
+        gsm8k["metadata"] = {"num_fewshot": 4}
+        self.rec["n-shot"]["gsm8k"] = 4
+        self.assertNotIn("EVAL-004", _ids(self.rec))
+
+    def test_thinking_among_the_model_arguments(self):
+        self.config["model_args"] += ",enable_thinking=True"
+        self.assertIn("arc_challenge", _message(self.rec, "EVAL-013"))
 
     def test_null_count_is_not_compared(self):
         self.rec["configs"]["gsm8k"]["num_fewshot"] = None
@@ -270,6 +297,87 @@ class LightEval(unittest.TestCase):
     def test_seed_among_the_generation_parameters(self):
         self.general["generation_parameters"] = {"seed": 42, "top_k": None}
         self.assertNotIn("EVAL-005", _ids(self.rec))
+
+    def test_score_beside_an_error(self):
+        self.rec["results"]["gsm8k|0"]["error"] = "Traceback"
+        self.assertIn("gsm8k|0", _message(self.rec, "EVAL-014"))
+        self.rec["results"]["gsm8k|0"]["error"] = None
+        self.assertNotIn("EVAL-014", _ids(self.rec))
+        self.rec["error"] = "Traceback"
+        self.assertIn("EVAL-014", _ids(self.rec))
+
+    def test_score_of_any_name_beside_an_error(self):
+        for name in ("extractive_match", "loglikelihood_acc", "qem", "mc2",
+                     "prompt_level_strict_acc", "bleu", "maj@4"):
+            with self.subTest(name=name):
+                body = {name: 0.5, "error": "Traceback"}
+                self.rec["results"] = {"lighteval|gsm8k|0": body}
+                self.assertIn("EVAL-014", _ids(self.rec))
+                lm_eval = copy.deepcopy(_LM_EVAL)
+                lm_eval["results"]["gsm8k"] = {
+                    name + ",none": 0.5, "error": "Traceback"}
+                self.assertIn("EVAL-014", _ids(lm_eval))
+        for name in (name + "_stderr", "n_samples", "seed", "runtime"):
+            with self.subTest(name=name):
+                self.rec["results"] = {"lighteval|gsm8k|0": {
+                    name: 5, "error": "Traceback"}}
+                self.assertNotIn("EVAL-014", _ids(self.rec))
+
+    def test_entry_without_a_value(self):
+        self.rec["config_tasks"]["lighteval|boolq"] = {}
+        for entry in (None, {}, {"em": None}, {"error": "Traceback"}):
+            with self.subTest(entry=entry):
+                self.rec["results"]["lighteval|boolq|0"] = entry
+                self.assertIn("missing: lighteval|boolq",
+                              _message(self.rec, "EVAL-012"))
+
+    def test_thinking_on_a_multiple_choice_task(self):
+        self.rec["results"]["lighteval|mmlu:anatomy|0"] = {"acc": 0.5}
+        model = self.general["model_config"] = {"generation_parameters": {}}
+        self.assertNotIn("EVAL-013", _ids(self.rec))
+        for block in (self.general, model, model["generation_parameters"]):
+            block["enable_thinking"] = True
+            self.assertIn("mmlu:anatomy", _message(self.rec, "EVAL-013"))
+            block["enable_thinking"] = False
+            self.assertNotIn("EVAL-013", _ids(self.rec))
+            del block["enable_thinking"]
+
+    def test_task_without_a_result(self):
+        self.rec["config_tasks"]["lighteval|boolq"] = {}
+        message = _message(self.rec, "EVAL-012")
+        self.assertIn("declared 2 tasks, reported 1; missing: lighteval|boolq",
+                      message)
+
+    def test_spelling_of_the_tasks(self):
+        for configured, reported, missing in (
+            (["lighteval|gsm8k"], ["lighteval|gsm8k|5"], 0),
+            (["lighteval|gsm8k"], ["gsm8k|5"], 0),
+            (["gsm8k"], ["lighteval|gsm8k|5|0"], 0),
+            (["gsm8k|5"], ["gsm8k|5"], 0),
+            (["a|arc:challenge"], ["a|arc:challenge|25", "all"], 0),
+            (["a|mmlu"], ["a|mmlu:law|5", "a|mmlu:_average|5"], 0),
+            (["a|gsm8k"], ["a|gsm8k|0", "a|gsm8k|5"], 0),
+            (["a|gsm8k", "b|gsm8k"], ["b|gsm8k|0", "a|gsm8k|0"], 0),
+            (["a|gsm8k", "b|gsm8k"], ["gsm8k|0"], 0),
+            (["a|gsm8k", "b|gsm8k"], ["a|gsm8k|0", "a|gsm8k|5"], 1),
+            (["a|gsm8k|0", "a|gsm8k|5"], ["a|gsm8k|0"], 1),
+            (["a|mmlu:law", "a|mmlu:art"], ["mmlu:law|5"], 1),
+            (["a|gsm8k"], ["b|gsm8k|5"], 1),
+            (["a|gsm8k", "b|gsm8k"], ["a|gsm8k|5", "c|gsm8k|5"], 1),
+            (["a|mmlu"], ["b|mmlu:law|5"], 1),
+            (["a|mmlu"], ["mmlu:law|5"], 0),
+            (["mmlu"], ["b|mmlu:law|5"], 0),
+            (["a|mmlu", "a|mmlu:law"], ["a|mmlu:law|5"], 1),
+            (["a|gsm8k", "a|boolq"], ["all"], 2),
+        ):
+            with self.subTest(configured=configured, reported=reported):
+                self.rec["config_tasks"] = dict.fromkeys(configured, {})
+                self.rec["results"] = {t: {"em": 0.5} for t in reported}
+                rec = normalize(self.rec, "lighteval", 1)
+                declared, without = compare_tasks(rec)
+                self.assertEqual((declared, len(without)),
+                                 (configured, missing))
+                self.assertEqual("EVAL-012" in _ids(self.rec), missing > 0)
 
 
 class ScoreNames(unittest.TestCase):

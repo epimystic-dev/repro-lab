@@ -97,14 +97,27 @@ def _main(
     return exit_code(result.verdict, options)
 
 
-def main(*args, **kwargs):
+def main(
+    argv: Optional[Sequence[str]] = None,
+    stdout: Optional[TextIO] = None,
+    stderr: Optional[TextIO] = None,
+) -> int:
     """Run the command. A crash exits with 2, because 1 means "warnings only"."""
     try:
-        return _main(*args, **kwargs)
+        return _main(argv, stdout, stderr)
     except Exception as exc:
-        text = ascii(str(exc))[1:-1]
-        sys.stderr.write("evalrunlint: internal error: %s: %s\n"
-                         % (type(exc).__name__, text))
+        try:
+            text = ascii(str(exc))[1:-1]
+        except Exception:
+            text = "(no message)"
+        err = stderr if stderr is not None else sys.stderr
+        try:
+            err.write("evalrunlint: internal error: %s: %s\n" % (type(exc).__name__, text))
+        except Exception:
+            # stderr is closed or full; the exit code still counts. Python would
+            # flush sys.stderr again at exit and end with 120.
+            if err is sys.stderr:
+                sys.stderr = None
         return 2
 
 

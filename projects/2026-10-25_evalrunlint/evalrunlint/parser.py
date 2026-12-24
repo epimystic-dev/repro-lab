@@ -153,7 +153,9 @@ class HarnessRecord:
     holds the questions of a task and how many of them were asked.
     ``groups`` names the results that average over several tasks.
     ``fewshot`` holds the example counts of each task by the field that
-    states them. ``task_setup`` says how each task was set up, and
+    states them, ``run_fewshot`` those stated for the whole run, and
+    ``prompt_fewshot`` names the tasks whose examples are written into the
+    prompt. ``task_setup`` says how each task was set up, and
     ``settings`` is everything else that the record says about the run, see
     ``collect_task_setup`` and ``collect_settings``; two scores contradict
     each other only when both agree. ``other`` is the text of the fields
@@ -171,6 +173,8 @@ class HarnessRecord:
     seed_fields: Dict[str, Any] = field(default_factory=dict)
     sampling_declared: Dict[str, Any] = field(default_factory=dict)
     fewshot: Dict[str, Dict[str, int]] = field(default_factory=dict)
+    run_fewshot: Dict[str, int] = field(default_factory=dict)
+    prompt_fewshot: FrozenSet[str] = frozenset()
     tasks_declared: List[str] = field(default_factory=list)
     tasks_reported: List[str] = field(default_factory=list)
     results: Dict[str, Dict[str, Any]] = field(default_factory=dict)
@@ -341,9 +345,8 @@ def as_dict(v: Any) -> Dict[str, Any]:
     return v if isinstance(v, dict) else {}
 
 
-def _collect_fewshot(record: Dict[str, Any], tasks: List[str]
-                     ) -> Dict[str, Dict[str, int]]:
-    """Example counts of each task, by the field that states them.
+def _collect_fewshot(rec: HarnessRecord) -> None:
+    """Fill in the example counts of each task and of the whole run.
 
     A count for the whole run applies to the tasks that have no count of
     their own. ``metadata.num_fewshot`` of a task states the examples that
@@ -351,7 +354,9 @@ def _collect_fewshot(record: Dict[str, Any], tasks: List[str]
     as ``n-shot``. It replaces the configured count unless ``n-shot`` says
     otherwise.
     """
+    record = rec.raw
     n_shot = as_dict(record.get("n-shot"))
+    in_prompt = set()
     out: Dict[str, Dict[str, int]] = {}
     for task, cfg in as_dict(record.get("configs")).items():
         written = as_dict(as_dict(cfg).get("metadata")).get("num_fewshot")
@@ -359,6 +364,7 @@ def _collect_fewshot(record: Dict[str, Any], tasks: List[str]
                                   or n_shot[task] == written):
             out[str(task)] = {
                 "configs." + str(task) + ".metadata.num_fewshot": written}
+            in_prompt.add(str(task))
             continue
         for k in _FEWSHOT_FIELDS:
             v = as_dict(cfg).get(k)
@@ -377,9 +383,12 @@ def _collect_fewshot(record: Dict[str, Any], tasks: List[str]
             if is_count(v):
                 whole_run[prefix + k] = v
     if whole_run:
+        tasks = [t for t in rec.tasks_reported if t not in rec.groups]
         for task in tasks or ["(record)"]:
             out.setdefault(task, whole_run)
-    return out
+    rec.fewshot = out
+    rec.run_fewshot = whole_run
+    rec.prompt_fewshot = frozenset(in_prompt)
 
 
 def _results_block(record: Dict[str, Any]) -> str:
@@ -440,6 +449,49 @@ def collect_scores(results: Dict[str, Dict[str, Any]]
                     and name not in COUNT_FIELDS):
                 out[(task, name, filter_name)] = v
     return out
+
+
+def _may_be_score(name: str) -> bool:
+    """False for the names of counts, settings, error bars and times."""
+    return not (name in _NEVER_SCORES or is_error_bar(name)
+                or _is_run_field(name, 0))
+
+
+def scored_tasks(rec: "HarnessRecord") -> FrozenSet[str]:
+    """The results that hold a score, as far as the names of numbers tell.
+
+    In the generic layout any number beside an error may say how far the run
+    came, so only the usual names count there. A number directly in the
+    result block has the name of its entry.
+    """
+    errors = set(rec.error_fields_present)
+    return frozenset(
+        task for task, metric, _filter in rec.scores
+        if (task, metric) not in errors
+        and (rec.layout != "generic" or metric in MAIN_SCORES)
+        and _may_be_score(split_score_name(task)[0] if metric == "value"
+                          else metric))
+
+
+# A number written as a text, also with a unit or an error bar behind it.
+_NUMBER_TEXT = re.compile(r"\s*[-+]?\.?\d[\d.,]*(?:[eE][-+]?\d+)?(?!\w)")
+
+
+def holds_value(value: Any) -> bool:
+    """Whether a result holds a value that may have been measured.
+
+    ``null``, an empty object, an error text or a count alone is none.
+    """
+    if isinstance(value, dict):
+        return any(
+            _may_be_score(split_score_name(str(k))[0]) and holds_value(v)
+            and (is_number(v) or k not in _ERROR_FIELDS)
+            for k, v in value.items())
+    if isinstance(value, list):
+        return any(map(holds_value, value))
+    if isinstance(value, str):
+        return _NUMBER_TEXT.match(value) is not None
+    return isinstance(value, (int, float))
 
 
 def _is_setting(name: str, value: Any) -> bool:
@@ -620,16 +672,21 @@ def collect_settings(record: Dict[str, Any], *left_out: str) -> str:
     return _fields_as_text(record, lambda k, v: k in left_out)
 
 
+def without_count(name: str) -> str:
+    """``lighteval|gsm8k`` for ``lighteval|gsm8k|5``."""
+    parts = name.split("|")
+    while len(parts) > 1 and parts[-1].isdigit():
+        parts.pop()
+    return "|".join(parts)
+
+
 def bare_task(name: str) -> str:
     """``gsm8k`` for ``lighteval|gsm8k|5``.
 
     LightEval writes the group of a task before its name and the few-shot
     count behind it, but not in every block.
     """
-    parts = name.split("|")
-    while len(parts) > 1 and parts[-1].isdigit():
-        parts.pop()
-    return parts[-1]
+    return without_count(name).split("|")[-1]
 
 
 def collect_task_setup(rec: "HarnessRecord", *blocks: Any,
@@ -692,19 +749,39 @@ def _collect_timestamps(record: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def _collect_errors(record: Dict[str, Any]) -> List[Tuple[str, str]]:
+def collect_errors(record: Dict[str, Any], block: str
+                   ) -> List[Tuple[str, str]]:
+    """The error fields of each task in ``block``, and of the whole record.
+
+    Beside the scores in ``metrics`` or the like, a number called ``error``
+    is an error rate. An error directly in the block, beside the entries of
+    the tasks, is about all of them; with a number in it, it is an entry.
+    """
     out: List[Tuple[str, str]] = []
-    r = record.get("results") or {}
-    if isinstance(r, dict):
-        for task, body in r.items():
-            if isinstance(body, dict):
-                for ek in _ERROR_FIELDS:
-                    if ek in body and body[ek]:
-                        out.append((str(task), ek))
+    results = as_dict(record.get(block))
+    for ek in _ERROR_FIELDS:
+        v = results.get(ek)
+        inside = v.values() if isinstance(v, dict) else (
+            v if isinstance(v, list) else [v])
+        if v and not any(map(is_number, inside)):
+            out.append(("", ek))
+    for task, body in results.items():
+        for ek in _ERROR_FIELDS:
+            v = as_dict(body).get(ek)
+            if v and (block == _RESULT_BLOCKS[0] or not is_number(v)):
+                out.append((str(task), ek))
     for ek in _ERROR_FIELDS:
         if ek in record and record[ek]:
             out.append(("", ek))
     return out
+
+
+def collect_thinking(sources: List[Dict[str, Any]]) -> Any:
+    """``enable_thinking`` from the first source that says something."""
+    for source in sources:
+        if source.get("enable_thinking") not in (None, ""):
+            return source["enable_thinking"]
+    return None
 
 
 def normalize_record(obj: Dict[str, Any], source_line: int = 0
@@ -740,8 +817,7 @@ def normalize_record(obj: Dict[str, Any], source_line: int = 0
     rec.tasks_declared = _collect_tasks_declared(obj)
     rec.tasks_reported = list(rec.results.keys())
     rec.groups = collect_groups(obj, rec.tasks_reported)
-    rec.fewshot = _collect_fewshot(
-        obj, [t for t in rec.tasks_reported if t not in rec.groups])
+    _collect_fewshot(rec)
     rec.sample_counts = collect_counts(
         obj.get("n-samples"), "original", "effective")
     for source in (cfg, obj):
@@ -750,15 +826,14 @@ def normalize_record(obj: Dict[str, Any], source_line: int = 0
             rec.limit = source["limit"]
         if source.get("bootstrap_iters") is not None:
             rec.bootstrap_iters = source["bootstrap_iters"]
-        if source.get("enable_thinking") is not None:
-            rec.enable_thinking = source["enable_thinking"]
+    rec.enable_thinking = collect_thinking([obj, cfg, rec.model_args_dict])
     for source in (obj, cfg):
         gk = _first_present(source, _HARNESS_GIT_FIELDS)
         if gk is not None:
             rec.harness_git = str(source[gk])
             break
     rec.timestamp_fields = _collect_timestamps(obj)
-    rec.error_fields_present = _collect_errors(obj)
+    rec.error_fields_present = collect_errors(obj, rec.results_block)
     return rec
 
 

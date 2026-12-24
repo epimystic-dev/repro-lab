@@ -237,6 +237,270 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(entries[0].fields["year"], "2024")
 
 
+class DamagedEntries(unittest.TestCase):
+    """No doi, eprint or isbn field is passed over without a word."""
+
+    HEAD = "author = {A}, title = {T}, journal = {J}, year = {2020}"
+    BAD = "doi = {11.1234/abc}"
+
+    def _ids(self, text, path="a.bib"):
+        return rule_ids(scan_string(text, path=path))
+
+    def test_text_that_is_no_field_does_not_hide_the_next_field(self):
+        for before in ("% ok\n", "\n% checked by JD, twice\n", "% a = {b},\n",
+                       "% ok, ", "citeulike:id = {1},", "a.b = {1},",
+                       "note {x},", "note, ", "= ,", "{x},", "#,",
+                       'note = "5" disk",', 'month = jan # "1, 2",',
+                       "note = {x} #", "note = x # ", "note = jan ",
+                       "note = {x} ", "note =\u00a0{x},", "\u00a0"):
+            for path in ("a.bib", "a.md"):
+                with self.subTest(before=before, path=path):
+                    text = ("@article{a, " + self.HEAD + ", " + before
+                            + self.BAD + "}\n")
+                    self.assertEqual(self._ids(text, path), ("DOI-015",))
+
+    def test_all_fields_behind_a_comment_are_read(self):
+        text = ("@article{a, % one, two\n  author = {A} % three\n"
+                "  , title = % four\n  {T}, journal = {J},\n"
+                "  year = 2020 % five, six\n  , doi % seven\n"
+                "  = {10.1234/x}}\n")
+        self.assertEqual(self._ids(text), ())
+        e = parse_bibtex(text)[0]
+        self.assertEqual(e.fields, {
+            "author": "A", "title": "T", "journal": "J", "year": "2020",
+            "doi": "10.1234/x"})
+        self.assertEqual(e.field_lines["doi"], 6)
+        self.assertEqual(e.field_end_lines["doi"], 7)
+
+    def test_a_field_in_a_comment_is_not_checked(self):
+        self.assertEqual(self._ids(
+            "@misc{a,\n  title = {T}, % " + self.BAD + ",\n  % " + self.BAD
+            + "\n}\n"), ())
+
+    def test_every_identifier_field_is_found(self):
+        for value in ("eprint = {1713.00001}", "isbn = {0-201-89683-5}",
+                      "DOI {11.1234/abc}", "doi: {11.1234/abc}",
+                      "doi = 11.1234/abc"):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    self._ids("@misc{a, % x\n " + value + "}"), ("DOI-015",))
+
+    def test_the_place_of_the_comma_behind_the_key(self):
+        for text in ("@misc{a\n " + self.BAD + "}",
+                     "@misc{a " + self.BAD + ", title = {T}}",
+                     "@misc{title = {A, B}, " + self.BAD + "}"):
+            with self.subTest(text=text):
+                self.assertEqual(self._ids(text), ("DOI-015",))
+
+    def test_a_field_inside_another_value(self):
+        for value in ("note = {bad {x},\n BAD},\n", 'note = "x,\n BAD',
+                      "isbn = {bad {x},\n BAD},\n"):
+            for bad in (self.BAD, "doi = 11.1234/abc", "isbn={0201896835}"):
+                with self.subTest(value=value, bad=bad):
+                    found = scan_string("@misc{a, " + value.replace("BAD", bad)
+                                        + "}\n", path="a.bib")
+                    self.assertEqual(rule_ids(found), ("DOI-015",))
+                    self.assertEqual(found[0].line, 2)
+        text = "@misc{a, note = {bad {x}, " + self.BAD + "}\n"
+        self.assertEqual(sorted(self._ids(text)),
+                         ["DOI-014", "DOI-015"])
+
+    def test_a_correct_value_that_mentions_a_field(self):
+        for note in ("where doi = 10.1234/abc is given",
+                     "https://example.org/?doi=11.1234/abc",
+                     "@misc{b, eprint = {10.2307/4486062},"
+                     " eprinttype = {jstor}}"):
+            with self.subTest(note=note):
+                self.assertEqual(self._ids(
+                    "@misc{a, eprint = {1706.03762}, archiveprefix = {arXiv},"
+                    " note = {" + note + "}}"), ())
+        for note in ("{a field such as doi = {...} or isbn = {...}.}",
+                     "{title = {...}, doi = {...}, isbn = {ISBN}}",
+                     "{the field isbn = 1234567890 in the form}",
+                     "{the field\n isbn = 1234567890 in the form}",
+                     "{eprint = 3.5 percent}", "{eprint = {2024/123}}",
+                     "{the query doi = {10.1234} finds all}",
+                     '{code: isbn="0201896835"}',
+                     '"code: isbn={0201896835}"',
+                     "{https://example.org/#isbn=0201896835}",
+                     "{https://example.org/(eprint=2024/123)}"):
+            for path in ("a.bib", "a.md"):
+                with self.subTest(note=note, path=path):
+                    self.assertEqual(
+                        self._ids("@misc{a, note = " + note + "}", path), ())
+
+    def test_a_field_that_a_correct_looking_value_swallowed(self):
+        for before in ("bad {x}, ", "bad {x},\n", "bad {x}\n", "\n",
+                       "bad {x} % c, d\n", "bad {x}, % c\n % d\n ",
+                       "bad {x}, isbn = {...}, "):
+            with self.subTest(before=before):
+                self.assertEqual(self._ids(
+                    "@misc{a, note = {" + before + self.BAD + "}}"),
+                    ("DOI-015",))
+
+    def test_a_quote_that_opens_the_value_of_a_field(self):
+        for before in ('year = "2020,', 'note = "N\'\',', 'note = "N\\",',
+                       'note = "N"\n # "x,', 'note = "N'):
+            for field in ('doi = "11.1234/abc"', 'isbn = "0-201-89683-5"',
+                          'eprint = "1713.00001"', ';doi := "11.1234/abc"',
+                          'doi = {11.1234/abc},\n title = "T"'):
+                for path in ("a.bib", "a.md"):
+                    with self.subTest(before=before, field=field, path=path):
+                        self.assertEqual(self._ids(
+                            "@misc{a,\n " + before + "\n " + field
+                            + ',\n url = "u"\n}\n', path), ("DOI-015",))
+        found = scan_string('@misc{a,\n note = "N,\n doi = "11.1/a"\n}\n',
+                            path="a.bib")
+        self.assertEqual([f.line for f in found], [3])
+
+    def test_a_correct_quoted_value_that_ends_like_a_field(self):
+        text = ('@misc{a, note = "doi = " # "10.1234/abc", title = "see doi="'
+                ', abstract = "the isbn =" % c\n, url = "https://x.y/?doi="}')
+        self.assertEqual(self._ids(text), ())
+        self.assertEqual(parse_bibtex(text)[0].fields, {
+            "note": "doi = 10.1234/abc", "title": "see doi=",
+            "abstract": "the isbn =", "url": "https://x.y/?doi="})
+
+    def test_a_correct_value_that_lists_numbers(self):
+        for note in ("(author = 99\\%, doi = 85\\%, isbn = 12\\%)",
+                     "issn = 0.1, eprint = 0.25, doi = 0.3."):
+            with self.subTest(note=note):
+                self.assertEqual(
+                    self._ids("@misc{a, note = {" + note + "}}"), ())
+        for field in ("doi = 10.1234", "eprint = 1713.00001",
+                      "isbn = 0201896835", "doi = {85}"):
+            with self.subTest(field=field):
+                self.assertEqual(self._ids(
+                    "@misc{a, note = {bad {x}, " + field + "}}"),
+                    ("DOI-015",))
+
+    def test_a_value_that_took_the_closing_brace_of_the_entry(self):
+        text = ("@misc{a,\n title = {T}\n note = {N\n " + self.BAD
+                + ",\n year = {2020}\n}\n")
+        for path in ("a.bib", "a.md"):
+            for behind in ("", "\n@misc{b, note = {N}}\n"):
+                with self.subTest(path=path, behind=behind):
+                    self.assertEqual(sorted(self._ids(text + behind, path)),
+                                     ["DOI-014", "DOI-015"])
+
+    def test_a_placeholder_inside_a_damaged_value(self):
+        text = "@misc{a, note = {bad {x} doi = {%s}"
+        self.assertNotIn("DOI-015", self._ids(text % "..."))
+        self.assertIn("DOI-015", self._ids(text % "TODO"))
+
+    def test_signs_around_the_name_of_a_field(self):
+        for field in ("title = {T};doi=", "title = {T}, .doi =",
+                      "title = {T}, //doi =", "title = {T}, -doi =",
+                      "title = {T}, \u200bdoi =", "title = {T}, \ufeffdoi =",
+                      "title = {T}, 'doi' =", "title = {T}, `doi` =",
+                      "title = {T}, doi :=", "title = {T}, (doi) =",
+                      "title = {T}, {doi} =", "title = {T}, doi, =",
+                      "title = {T}, doi) =", "title = x;doi=",
+                      "title = x;doi =", "title = 2020doi=", "title = doi ="):
+            for value in ("{11.1234/abc}", "11.1234/abc"):
+                with self.subTest(field=field, value=value):
+                    self.assertIn("DOI-015", self._ids(
+                        "@misc{a, " + field + value + "}"))
+        self.assertEqual(self._ids("@misc{a;" + self.BAD + "}"), ("DOI-015",))
+        for sign in (":", " :", " : ", " - ", ";"):
+            with self.subTest(sign=sign):
+                self.assertEqual(self._ids(
+                    "@misc{a, title = {T}, doi" + sign + "{11.1234/abc}}"),
+                    ("DOI-015",))
+        for name in ("xdoi", "citeulike:doi", "bdsk-doi"):
+            with self.subTest(name=name):
+                self.assertEqual(parse_bibtex(
+                    "@misc{a, " + name + " = {1}}")[0].fields, {name: "1"})
+        self.assertEqual(self._ids(
+            "@misc{a, url = https://example.org/?doi=11.1/a}"), ())
+
+    def test_a_hidden_eprint_uses_the_archive_of_the_entry(self):
+        text = ("@misc{a, eprinttype = {%s},"
+                " note = {bad {x}, eprint = {33301246}},}")
+        self.assertEqual(self._ids(text % "arXiv"), ("DOI-015",))
+        self.assertEqual(self._ids(text % "pubmed"), ())
+
+    def test_an_entry_that_was_closed_too_early(self):
+        for text in ("@misc{a, note = {A}}, BAD\n}", "@misc{a, note = {A}}, BAD",
+                     "@misc{a, note = {A}}\n BAD\n}",
+                     "@misc(a, note = {x) y}, BAD)",
+                     '@misc(a, note = "x) y", BAD)'):
+            for path in ("a.bib", "a.md"):
+                with self.subTest(text=text, path=path):
+                    self.assertIn("DOI-015", self._ids(
+                        text.replace("BAD", self.BAD) + "\n", path))
+        self.assertEqual(
+            self._ids("@misc{a, note = {A}\n}\n" + self.BAD), ("DOI-015",))
+
+    def test_text_behind_a_correct_entry_is_no_field(self):
+        code = "@misc{a, note = {A}}\ndoi = \"abc\"\n\nf() { doi = \"abc\"\n"
+        self.assertEqual(self._ids(code, "a.md"), ())
+
+    def test_both_of_two_fields_with_one_name_are_checked(self):
+        for fields in (self.BAD + ", doi = {10.1234/x}",
+                       "doi = {10.1234/x}, " + self.BAD):
+            with self.subTest(fields=fields):
+                self.assertEqual(self._ids("@misc{a, " + fields + "}"),
+                                 ("DOI-015",))
+
+    def test_an_entry_without_an_end_does_not_swallow_the_next(self):
+        text = ("@misc{a, note = {bad {x}, title = {T}}\n"
+                "@misc{b, " + self.BAD + "}\n@misc{b, note = {N}}\n")
+        for path in ("a.bib", "a.md"):
+            with self.subTest(path=path):
+                found = scan_string(text, path=path)
+                self.assertEqual(
+                    [(f.rule_id, f.line) for f in found if f.line > 1],
+                    [("DOI-013", 3), ("DOI-015", 2)])
+                self.assertEqual({f.rule_id for f in found if f.line == 1},
+                                 {"DOI-014"})
+
+    def test_an_entry_without_an_end_and_blank_lines_in_a_document(self):
+        fields = ("author = {A},\n\n title = {T},\n\n journal = {J},\n"
+                  " year = {2020},\n\n" + self.BAD + "\n")
+        for before in ("", "abstract = {bad {x},\n\n",
+                       "abstract = {one\n\ntwo},\n",
+                       'abstract = "one {x}\n\ntwo",\n'):
+            for path in ("a.bib", "a.md"):
+                with self.subTest(before=before, path=path):
+                    ids = self._ids("@article{a,\n" + before + fields, path)
+                    self.assertIn("DOI-014", ids)
+                    self.assertIn("DOI-015", ids)
+                    if "bad" not in before:
+                        self.assertNotIn("DOI-010", ids)
+        self.assertEqual(self._ids(
+            "@misc{a,\n title = {T}\n\nProse.\n\ndoi = \"abc\"\n", "a.md"),
+            ("DOI-014",))
+
+    def test_a_blank_line_in_a_value_behind_a_wrong_brace(self):
+        for before in ('title = "A {B c",\n abstract = {One.\n\n Two.}',
+                       'title = "A {B c",\n abstract = "One.\n\n Two."',
+                       "title = {T}, abstract = {One {{x.\n\n Two.}"):
+            with self.subTest(before=before):
+                ids = self._ids("@misc{a,\n " + before + ",\n " + self.BAD
+                                + "\n}\n", "a.md")
+                self.assertEqual(sorted(ids), ["DOI-014"] * 2 + ["DOI-015"])
+        self.assertEqual(self._ids(
+            '@misc{a,\n title = {A {B},\n year = 2020}\n\nProse {x} "y".\n\n'
+            'doi = "abc"\n', "a.md"), ("DOI-014",))
+
+    def test_damaged_files_are_read_quickly(self):
+        for text, path in (("@misc{a, note = {\n" * 5000, "a.bib"),
+                           ("\n\n@misc{" * 5000, "a.md"),
+                           ("@misc{a, x={\n@misc{b,c=1}\n"
+                            + "@misc{a}\n" * 20000, "a.bib"),
+                           ("@misc{a, x={" + "doi={" * 50000, "a.bib")):
+            start = time.perf_counter()
+            self.assertIn("DOI-014", self._ids(text, path))
+            self.assertLess(time.perf_counter() - start, 10)
+        start = time.perf_counter()
+        self.assertIn("DOI-012", self._ids("@misc{a, " + "doi=" * 50000))
+        self.assertLess(time.perf_counter() - start, 10)
+
+    def test_a_field_without_a_value_at_the_end(self):
+        self.assertEqual(self._ids("@misc{a, doi = }"), ("DOI-012",))
+
+
 class CodeInDocuments(unittest.TestCase):
     """Outside a .bib file "@word{" and "@word(" are often program code."""
 

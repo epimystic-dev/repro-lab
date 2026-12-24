@@ -198,6 +198,29 @@ class RuleFiringTests(unittest.TestCase):
             self.assertEqual(rule_ids(found), ("DOI-015",), field)
             self.assertEqual(found[0].line, 4, field)
 
+    def test_the_line_rules_take_over_when_doi_015_is_off(self):
+        head = "@misc{a,\n title = {t},\n "
+        without = Options(disabled=("DOI-015",))
+        for field, rule_id in (
+            ("doi = {11.1234/abc}", "DOI-001"),
+            ("doi = {{11.1234/abc}}", "DOI-001"),
+            ("doi = {https://doi.org/11.1234/abc}", "DOI-001"),
+            ("doi = {10.1234/}", "DOI-002"),
+            ("eprint = {arXiv:1713.00001}", "DOI-004"),
+            ("eprint = {arXiv:9912.00001}", "DOI-005"),
+            ("isbn = {ISBN 0-201-89683-5}", "DOI-008"),
+        ):
+            for options in (without, Options(only=(rule_id,))):
+                with self.subTest(field=field, options=options):
+                    found = scan_string(head + field + "}", options=options)
+                    self.assertEqual(
+                        [(f.rule_id, f.line) for f in found], [(rule_id, 3)])
+        for field in ("doi = {10.1234/x}", "doi = {10.1234/{}}",
+                      "eprint = {arXiv:1706.03762}", "isbn = {0201896835}"):
+            with self.subTest(field=field):
+                self.assertEqual(rule_ids(scan_string(
+                    head + field + "}", options=without)), ())
+
     def test_field_that_is_not_judged_leaves_the_text_finding(self):
         # Two ISBNs in one field fit no ISBN, so DOI-015 is silent.
         ids = rule_ids(scan_string(
@@ -264,6 +287,22 @@ class RuleFiringTests(unittest.TestCase):
         for value in ("", "in press", "{\\noopsort{x}}2020", "2020/2199"):
             found = scan_string("@misc{a, date = {" + value + "}}")
             self.assertNotIn("DOI-011", rule_ids(found), value)
+
+    def test_doi_011_year_with_too_many_digits_for_int(self):
+        for value, ids in (
+            ("9" * 5000, ("DOI-011",)),
+            ("+" + "9" * 5000, ("DOI-011",)),
+            ("9" + "_9" * 5000, ("DOI-011",)),
+            ("0" * 5000 + "2199", ("DOI-011",)),
+            ("0" * 5000 + "2020", ()),
+            ("0" * 5000, ()),
+            ("-" + "9" * 5000, ()),
+            ("9" * 5000 + "x", ()),
+        ):
+            with self.subTest(value[:3] + ".." + value[-4:]):
+                found = scan_string("@misc{a, year = {" + value + "}}",
+                                    options=Options(current_year=2026))
+                self.assertEqual(rule_ids(found), ids)
 
     def test_doi_013_hint_names_the_entry_that_bibtex_keeps(self):
         found = scan_string("@misc{k, title = {T}}\n@misc{k, title = {U}}\n")

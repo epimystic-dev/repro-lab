@@ -47,11 +47,11 @@ input that could not be checked:
 
 | Rule | Severity | What it flags | Public source |
 |---|---|---|---|
-| EVAL-000 | HIGH | a file that cannot be read, is not valid JSON or UTF-8, or holds no record; a line that is not valid JSON; a file named on the command line, or a line beside good records, in no known layout; a key outside the results that one JSON object holds twice with different values. Cannot be disabled | lab contract |
-| EVAL-001 | HIGH | result file has no model name; the name of a backend alone, such as `hf`, does not count | lm-eval-harness and LightEval docs |
+| EVAL-000 | HIGH | a folder that cannot be listed; a file that cannot be read or checked, is not valid JSON or UTF-8, or holds no record; a line that is not valid JSON; a file named on the command line, or a line beside good records, in no known layout; a key outside the results that one JSON object holds twice with different values. Cannot be disabled | lab contract |
+| EVAL-001 | HIGH | result file has no model name; in the `lm_eval` layout the backend in `config.model`, such as `hf`, does not count | lm-eval-harness and LightEval docs |
 | EVAL-002 | HIGH | no commit is recorded: every commit field is absent, empty, `main`, `master` or `HEAD`, and the model name has none after `@` or `#` | Hugging Face Hub revision docs |
 | EVAL-003 | HIGH | partial run: a question limit is set, or is not a number and could not be read, or a task records fewer questions asked than it has | lm-eval-harness `--limit` and `--samples` docs |
-| EVAL-004 | HIGH | the same task has two different few-shot counts, within one record or between two records of the scan | lm-eval-harness per-task fewshot config |
+| EVAL-004 | HIGH | the same task has two different few-shot counts, within one record or between two records of the scan; or a count for the whole run is not that of its tasks | lm-eval-harness per-task fewshot config |
 | EVAL-005 | MEDIUM | no seed field present anywhere on the record | lm-eval-harness `seed` / `random_seed` |
 | EVAL-006 | HIGH | a field named `*_seeds` carries a scalar value instead of a list | lm-evaluation-harness v0.4.13 release notes |
 | EVAL-007 | HIGH | a sampling param is declared in the config block but absent from the recorded requests, or from every question in the log of the same run (silent-drop) | huggingface/lighteval issue tracker |
@@ -59,11 +59,11 @@ input that could not be checked:
 | EVAL-009 | MEDIUM | a text timestamp has a year beyond `--current-year`, or a numeric one (seconds since 1970, fractions of them, or a date such as `20261201101500`) lies more than a day in the future | PromptLayer 2026 reproducibility checklist |
 | EVAL-010 | MEDIUM | a numeric error bar (`stderr`, `*_stderr`, `ci_*`) is present on a task but `bootstrap_iters` is zero, or missing in the generic layout | lm-eval-harness `bootstrap_iters` docs |
 | EVAL-011 | INFO | a task reports a score but `n_samples` is zero or negative | lm-eval-harness per-task n_samples recording |
-| EVAL-012 | HIGH | the config declares N tasks but `results` reports fewer, or none | lm-eval-harness task-selection docs |
+| EVAL-012 | HIGH | the config declares N tasks but `results` reports fewer, or none; an entry without a value counts as not reported | lm-eval-harness task-selection docs |
 | EVAL-013 | MEDIUM | `enable_thinking=True` combined with a multiple-choice task | lm-evaluation-harness v0.4.13 release notes |
-| EVAL-014 | HIGH | a task has both a numeric score and an `error` / `traceback` field | lm-eval-harness task-level error recording |
+| EVAL-014 | HIGH | a task has a numeric score, and an `error` / `traceback` field stands beside it, directly in the result block or directly in the record; in the generic layout only for the usual score names | lm-eval-harness task-level error recording |
 | EVAL-015 | INFO | no `git_hash` / `harness_version` recorded on the record | lm-eval-harness `--log-samples` git_hash field |
-| EVAL-016 | INFO | different tasks use different few-shot counts, listed per task | lm-eval-harness per-task fewshot config |
+| EVAL-016 | INFO | different tasks use different few-shot counts, listed per task, or the count for the whole run differs from theirs without a contradiction | lm-eval-harness per-task fewshot config |
 | EVAL-017 | INFO | a file found in a folder is in no known layout and was skipped | lab contract |
 
 Two records are the same measurement when they have the task, metric and
@@ -181,14 +181,65 @@ this order:
 
 | Layout | Recognised by | Model and commit | Partial run |
 |---|---|---|---|
-| `lm_eval` | `results` and `config` are objects, and one of `configs`, `versions`, `n-shot`, `n-samples` is present | `model_name`, else `pretrained=`, `model=`, `model_name=`, `model_id=` or `path=` in `config.model_args`; commit in `config.model_sha`, `config.model_revision` or `revision=` in `config.model_args` | `config.limit`, or `effective` below `original` in `n-samples` |
+| `lm_eval` | `results` and `config` are objects, and one of `configs`, `versions`, `n-shot`, `n-samples` is present | `model_name`, `model`, `model_id` or `pretrained` at the top level, else `pretrained=`, `model=`, `model_name=`, `model_id=` or `path=` in the model arguments; commit in a field such as `model_sha`, `model_revision` or `revision`, at the top level, in `config` or in the model arguments | `config.limit`, else `limit` at the top level, or `effective` below `original` in `n-samples` |
 | `lighteval` | `results` and `config_general` are objects | `model_name`, and `model_sha` or `revision`, in `config_general` or in its `model_config` | `config_general.max_samples`, or `effective_num_docs` below `original_num_docs` in `config_tasks` |
 | `lm_eval_sample` | `doc_id` with `resps` or `filtered_resps`, and no `results` | not a result record: one line of a per-question log | |
 | `generic` | `results`, `task_results`, `scores` or `metrics` is an object, or a model field is present | the usual spellings of each field, at the top level and in `config` | as `lm_eval`, with `limit` also at the top level |
 | `other` | none of the above | not judged | |
 
-A file whose records have different layouts is listed as `mixed`.
+A file whose records have different layouts is listed as `mixed`. The model
+arguments are `model_args` or `model_kwargs` at the top level, else
+`config.model_args`.
 
+Every rule judges the layouts `lm_eval` and `generic`. Some of them cannot
+fire for a LightEval file:
+
+- EVAL-004 and EVAL-016: LightEval writes the few-shot count into the name
+  of a result, as in `gsm8k|5`, so two counts are two results. The count in
+  `config_tasks` is not compared with that name.
+- EVAL-007: the file holds no requests.
+- EVAL-010: the file does not record `bootstrap_iters`.
+
+Of a LightEval file, only the blocks that LightEval writes are read, and
+`error` at the top level. A `limit`, `seed` or `tasks` added there is only
+compared by EVAL-008.
+
+More on single rules:
+
+- EVAL-012 compares `config_tasks` with `results` of LightEval by the name of
+  the task without its few-shot count. The group before the name, as in
+  `lighteval|gsm8k`, matters only if both blocks write it. A result for
+  `mmlu:anatomy` also counts for a configured `mmlu`, unless `mmlu:anatomy`
+  is configured as well: a result whose name is configured counts for that
+  task only.
+- For EVAL-012, an entry in the results has a value if it holds a number, also
+  one written as text, or true or false. `null`, an empty entry, other texts
+  such as `N/A`, an error, an error bar, and the counts, settings and run
+  times whose names this tool knows are none. A group that `groups` or
+  `group_subtasks` lists needs no value.
+- EVAL-013 reads `enable_thinking` at the top level, in `config` or in the
+  model arguments, and for LightEval in `config_general`, its `model_config`
+  or the generation parameters. Which tasks are multiple-choice is judged by
+  their names.
+- EVAL-011 reads the count beside the scores only. `n-samples` and the counts
+  in `config_tasks` are used by EVAL-003, which does not report a task that
+  has no question at all.
+- EVAL-014 judges a score of any name in the layouts `lm_eval` and
+  `lighteval`. In the entry of a task in the `generic` layout, any other
+  number may say how far a failed run came, so only the usual score names
+  listed under "What it checks" count: `bleu` beside an error is not
+  reported there. A number directly in the result block, as in
+  `"results": {"boolq": 0.7}`, counts in every layout. Counts, settings and
+  run times whose names this tool knows never count.
+- EVAL-014 takes a number called `error` in `task_results`, `scores` or
+  `metrics` for an error rate, not for an error. Directly in any result
+  block, the same holds for a number and for a list or an object with a
+  number in it.
+- A few-shot count for the whole run, `num_fewshot` at the top level or in
+  `config`, replaces the count of each task in the `lm_eval` layout, unless
+  the task sets zero or has its examples in its prompt. Any other difference
+  is EVAL-004. In the `generic` layout it may be a default, so it is EVAL-004
+  only if no task used it. The remaining differences give EVAL-016.
 - Per-question logs are not judged as results. When
   `samples_<task>_<time>.jsonl` lies beside `results_<time>.json`, EVAL-007
   compares `config.gen_kwargs` with the options logged for each question of
@@ -214,6 +265,9 @@ What this tool does **not** do:
 - It does not check whether the model exists on any registry; EVAL-002
   only asks whether an immutable revision is recorded alongside the
   identifier.
+- It does not know the names of backends. Outside `config.model` of the
+  `lm_eval` layout, whatever stands in a model field counts as the model, also
+  `"model": "hf"`.
 - It does not score correctness of the reported numbers.
 - It cannot see a few-shot leakage that was not written to the result
   file. The v0.4.13 fix changed the sampler, not the result-file
@@ -285,16 +339,19 @@ git-ignored.
     such as `limit` that appears twice with different values. JSON nested
     deeper than 256 levels is refused on every Python version. A byte-order
     mark is accepted.
-  - LightEval files are read, with model, commit and partial runs.
+  - LightEval files are read, with model, commit and partial runs. EVAL-010
+    no longer fires for them; see "Supported layouts" for the other limits.
   - EVAL-001 also fires when model arguments are present but name no model,
-    and for a backend name alone in a file of the `lm_eval` layout.
+    and when a file of the `lm_eval` layout names only the backend, in
+    `config.model`.
   - EVAL-002 accepts a commit in `config.model_args` or
     `config.model_revision`, and one commit beside a field that says `main`.
   - EVAL-003 also reports tasks that asked fewer questions than they have,
     and a limit that is not a number, such as `10%`. A top-level `null` no
     longer hides a `limit` or `bootstrap_iters` in `config`.
   - EVAL-004 compares counts of the same task. Different counts for
-    different tasks are the new rule EVAL-016 (INFO).
+    different tasks are the new rule EVAL-016 (INFO), and so is a count for
+    the whole run that some or all tasks rightly do not use.
   - EVAL-007 also reads the per-question log of the same run.
   - EVAL-008 can fire. It could not before.
   - EVAL-009 also checks numeric timestamps. A date that starts with
@@ -303,12 +360,29 @@ git-ignored.
     covers every `*_stderr` field, ignores `N/A`, and treats a missing
     `bootstrap_iters` as zero only in the generic layout.
   - EVAL-012 also fires when tasks were configured and no result is
-    recorded. A result block that is empty without any task named, or that
-    holds no number that can be read, is `unknown`.
+    recorded, and for a configured task whose entry holds no value, such as
+    `null` or only an error. A result block that is empty without any task
+    named, or that holds no number that can be read, is otherwise `unknown`.
+  - EVAL-013 also reads `enable_thinking` in the model arguments. Texts such
+    as `no`, `none`, `0` and `FALSE`, and an empty list, count as off; before,
+    only `false` and `False` did.
+  - EVAL-014 also reads an error in `task_results`, `scores` and `metrics`,
+    and one directly in a result block. In the layouts `lm_eval` and
+    `lighteval` it reports a score of any name. It no longer takes a run time
+    or a count directly in the result block, such as `"runtime": 3.5`, for a
+    score.
   - EVAL-017 (INFO) lists files in a folder that are in no known layout.
   - An unknown rule id after `--only` or `--disable` exits 2. It was ignored
-    before. A crash exits 2 instead of 1.
+    before. A crash exits 2 instead of 1, even if stderr cannot be written.
+  - A folder that cannot be listed gives EVAL-000; it was skipped silently
+    before. If that is expected, name the files instead of the folder.
+    Symbolic links to folders are not followed. A folder that a Windows
+    junction leads to is read once.
+  - An unexpected error in one file gives EVAL-000 for that file, and the
+    others are still checked.
   - The JSON report has the new keys `files_skipped` and `layouts`.
+  - Building from source needs setuptools 77.0.3 or later, because the
+    package states its licence in the current form.
 - **0.1.1** - Without `--current-year`, the current year now comes from the
   system clock. `Options()` uses the same default. In 0.1.0 it was always
   2026, so from 1 January 2027 correct 2027 timestamps would have been

@@ -13,6 +13,7 @@ import unittest
 
 from tests.support import rule_ids, scan_string
 
+from evalrunlint.layouts import normalize
 from evalrunlint.types import Options, Severity
 from evalrunlint.rules import REGISTRY
 
@@ -169,10 +170,30 @@ class Eval004FewshotInconsistency(unittest.TestCase):
         self.assertIn("EVAL-004", ids)
 
     def test_two_counts_for_the_whole_run(self):
-        r = json.loads(_record(configs=_DELETE))
-        r["config"] = {"num_fewshot": 3}
-        ids = rule_ids(scan_string(json.dumps(r)))
-        self.assertIn("EVAL-004", ids)
+        # The base record holds num_fewshot 5, for the run and its task.
+        for configs in (_DELETE, _BASE["configs"]):
+            r = json.loads(_record(configs=configs))
+            r["config"] = {"num_fewshot": 3}
+            ids = rule_ids(scan_string(json.dumps(r)))
+            self.assertEqual(ids.count("EVAL-004"), 1)
+
+    def test_count_of_the_run_that_no_task_used(self):
+        def scan(*counts, **extra):
+            names = ["mmlu", "gsm8k"]
+            return scan_string(_record(
+                tasks=names, results={t: {"acc": 0.6} for t in names},
+                configs={t: {"num_fewshot": n}
+                         for t, n in zip(names, counts)}, **extra))
+
+        found = scan(0, 0)
+        self.assertEqual(rule_ids(found), ("EVAL-004",))
+        self.assertIn("(num_fewshot=5) is not that of its tasks:"
+                      " gsm8k 0, mmlu 0", found[0].message)
+        # A default that one of two tasks replaces.
+        self.assertEqual(rule_ids(scan(5, 0)), ("EVAL-016",))
+        self.assertEqual(rule_ids(scan(0)), ("EVAL-016",))
+        self.assertEqual(rule_ids(scan(5, 5)), ())
+        self.assertEqual(rule_ids(scan(0, 0, num_fewshot=None)), ())
 
 
 class Eval016MixedFewshot(unittest.TestCase):
@@ -301,6 +322,35 @@ class Eval012DeclaredTasksTruncated(unittest.TestCase):
         )))
         self.assertIn("EVAL-012", ids)
 
+    def test_entry_without_a_value(self):
+        for entry, missing in (
+            (None, True), ({}, True), ("", True), ("N/A", True),
+            ({"acc": None}, True), ({"acc": "N/A"}, True),
+            ({"error": "boom"}, True), ({"error": 500}, True),
+            ({"n_samples": 0, "runtime": 3.5}, True),
+            (0, False), ("0.7", False), ("70 %", False), ([0.6, 0.7], False),
+            ({"bleu": 31.2}, False), ({"acc": "0.7"}, False),
+            ({"test": {"acc": 0.7}}, False), ({"passed": False}, False),
+        ):
+            with self.subTest(entry=entry):
+                ids = rule_ids(scan_string(_record(
+                    tasks=["a", "b"],
+                    results={"a": {"acc": 0.5}, "b": entry})))
+                self.assertEqual("EVAL-012" in ids, missing)
+
+    def test_error_rate_is_a_value(self):
+        ids = rule_ids(scan_string(_record(
+            tasks=["a", "b"], results=_DELETE,
+            metrics={"a": {"error": 0.5}, "b": {"error": 0}})))
+        self.assertNotIn("EVAL-012", ids)
+
+    def test_group_without_an_average(self):
+        ids = rule_ids(scan_string(_record(
+            tasks=["suite", "a"], group_subtasks={"suite": ["a"], "a": []},
+            results={"suite": {"alias": "suite", " ": " "},
+                     "a": {"acc": 0.5}})))
+        self.assertNotIn("EVAL-012", ids)
+
 
 class Eval013EnableThinkingOnMc(unittest.TestCase):
     def test_mmlu_plus_enable_thinking(self):
@@ -309,6 +359,17 @@ class Eval013EnableThinkingOnMc(unittest.TestCase):
             results={"mmlu_physics_mc": {"acc": 0.6}},
         )))
         self.assertIn("EVAL-013", ids)
+
+    def test_model_arguments(self):
+        for value, fires in (("True", True), ("true", True), ("1", True),
+                             ("False", False), ("FALSE", False), ("0", False),
+                             ("None", False), ("", False)):
+            for args in ("pretrained=org/model,enable_thinking=" + value,
+                         {"enable_thinking": value}):
+                with self.subTest(args=args):
+                    ids = rule_ids(scan_string(_record(
+                        enable_thinking=None, model_args=args)))
+                    self.assertEqual("EVAL-013" in ids, fires)
 
 
 class Eval014ErrorButScore(unittest.TestCase):
@@ -320,6 +381,55 @@ class Eval014ErrorButScore(unittest.TestCase):
             }},
         )))
         self.assertIn("EVAL-014", ids)
+
+    def test_other_result_blocks(self):
+        for block in ("task_results", "scores", "metrics"):
+            for error, fires in (("backend 500", True), (None, False),
+                                 (0.4, False)):  # an error rate
+                with self.subTest(block=block, error=error):
+                    ids = rule_ids(scan_string(_record(
+                        results=_DELETE, **{block: {"mmlu_college_physics": {
+                            "acc": 0.6, "error": error}}})))
+                    self.assertEqual("EVAL-014" in ids, fires)
+
+    def test_error_directly_in_the_result_block(self):
+        for block in ("results", "metrics"):
+            for entries, fires in (
+                ({"acc": 0.7, "error": "Traceback"}, True),
+                ({"boolq": 0.7, "error": "Traceback"}, True),
+                ({"boolq": {"acc": 0.7}, "traceback": ["line 1"]}, True),
+                ({"acc": 0.7, "error": {"message": "500 failed"}}, True),
+                ({"acc": 0.7, "error": None}, False),
+                ({"acc": 0.7, "error": 0.3}, False),
+                ({"acc": 0.7, "error": {"value": 0.3}}, False),
+                ({"runtime": 3.5, "n_samples": 9, "error": "boom"}, False),
+            ):
+                with self.subTest(block=block, entries=entries):
+                    ids = rule_ids(scan_string(_record(
+                        **{"results": _DELETE, block: entries})))
+                    self.assertEqual("EVAL-014" in ids, fires)
+
+    def test_other_numbers_in_the_generic_layout(self):
+        # They may say how far a run came that failed.
+        ids = rule_ids(scan_string(_record(results={
+            "mmlu_college_physics": {"completed": 3, "error": "boom"}})))
+        self.assertNotIn("EVAL-014", ids)
+
+    def test_time_does_not_grow_with_the_square_of_the_tasks(self):
+        class Counted(dict):
+            walks = 0
+
+            def __iter__(self):
+                Counted.walks += 1
+                return dict.__iter__(self)
+
+        results = {"t%d" % i: {"acc": 0.5} for i in range(50)}
+        rec = normalize({"model": "org/m", "error": "boom",
+                         "results": results}, "generic", 1)
+        rec.scores = Counted(rec.scores)
+        rule = next(r for r in REGISTRY if r.id == "EVAL-014")
+        self.assertEqual(len(rule.check([rec], Options(), "r.json")), 50)
+        self.assertEqual(Counted.walks, 1)
 
 
 class Eval015NoHarnessGit(unittest.TestCase):

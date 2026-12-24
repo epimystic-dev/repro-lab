@@ -78,6 +78,24 @@ class Nbx004ExecutionCountGaps(unittest.TestCase):
         ids = rule_ids(scan_string(nb, Options(include_info=True)))
         self.assertIn("NBX-004", ids)
 
+    def test_message_names_the_first_missing_numbers(self):
+        # The last gap is too wide for a list of all its numbers.
+        for counts, missing in (
+            ((1, 3), "2"),
+            ((9, 2, 4, 6), "3,5,7,8"),
+            ((1, 3, 5, 10), "2,4,6,7,8..."),
+            ((1, 7), "2,3,4,5,6"),
+            ((1, 8), "2,3,4,5,6..."),
+            ((1, 10 ** 30), "2,3,4,5,6..."),
+        ):
+            nb = make_notebook(cells=[
+                code_cell("a = 1\n", execution_count=n) for n in counts])
+            with self.subTest(counts):
+                found = [f.message for f in scan_string(nb)
+                         if f.rule_id == "NBX-004"]
+                self.assertEqual(found, [
+                    "gap(s) in execution_count sequence: " + missing])
+
     def test_no_gap_passes(self):
         nb = make_notebook(cells=[
             code_cell("a = 1\n", execution_count=1),

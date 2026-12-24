@@ -232,6 +232,35 @@ class RenderedCells(unittest.TestCase):
             self.assertTrue(rendered.error)
             self.assertEqual(rendered.text, source)
 
+    def test_pasted_prompt_does_not_parse(self):
+        # Python accepts most of these as annotations.
+        for source in ("In [1]: x = 1\n", "In [1]: df.head()\n",
+                       "In[23]: print(x)\n", "Out[1]: 42\n",
+                       "In [1]: import os\n", "x = 1\nOut[1]: x\n",
+                       "if True:\n    In [1]: x = 1\n",
+                       "%%time\nIn [1]: x = 1\n",
+                       "!ls\nIn [1]: x = 1\n"):
+            rendered = render_cell(source)
+            self.assertFalse(rendered.parses, source)
+            self.assertTrue(rendered.error, source)
+            self.assertEqual(rendered.text, source)
+
+    def test_command_after_a_pasted_prompt_is_still_found(self):
+        source = "In [1]: files = !ls\n"
+        rendered = render_cell(source)
+        self.assertFalse(rendered.parses)
+        self.assertEqual(rendered.text, source)
+        self.assertEqual([line.marker for line in rendered.ipython_lines],
+                         ["!"])
+
+    def test_text_that_only_looks_like_a_prompt(self):
+        for source in ('s = """\nIn [1]: x = 1\n"""\n', "# In [1]: x = 1\n",
+                       "print(In[1], Out[1])\n", "x = {\nIn [1]: 2}\n",
+                       "if x in Out: y = Out[1]\n", "In: list = []\n",
+                       "In[k]: int = 1\n", "d[1]: int = 1\n",
+                       "self.Out[1]: int = 1\n"):
+            self.check(source, source)
+
     def test_long_lines_and_many_magics_stay_fast(self):
         self.check("%%time\n" * 3000, "# nbexport: %%time\n" * 3000)
         line = "x " + "=! " * 20000

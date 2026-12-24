@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, Iterator, List, Optional
 
+from ._walk import walk
 from .bibtex import BibEntry, index_keys, is_bibliography, parse_bibtex
 from .rules import run_all
 from .types import Finding, Options, ScanResult, Severity, Verdict
@@ -59,7 +60,10 @@ def _not_checked(path: str, message: str, error: str) -> ScanResult:
 
 
 def _internal_error(path: str, exc: Exception) -> ScanResult:
-    detail = type(exc).__name__ + ": " + str(exc)
+    try:
+        detail = type(exc).__name__ + ": " + str(exc)
+    except Exception:
+        detail = type(exc).__name__ + ": (no message)"
     return _not_checked(path, "internal error: " + detail, detail)
 
 
@@ -78,6 +82,8 @@ def _load(path: str) -> _Source:
     except OSError as e:
         return _Source(path, failure=_not_checked(
             path, "cannot read file: " + str(e), str(e)))
+    except Exception as exc:
+        return _Source(path, failure=_internal_error(path, exc))
     return _parse(content, path)
 
 
@@ -90,16 +96,17 @@ def _check(
         findings = run_all(
             source.text, source.path, options, source.entries, all_keys,
         )
+        r = ScanResult(
+            findings=findings,
+            files_scanned=1,
+            identifiers_scanned=_count_identifiers(
+                source.text, source.entries),
+        )
+        r.verdict = compute_verdict(findings, r.files_scanned, options)
+        return r
     except Exception as exc:
         # One broken rule or file must not end the run for the others.
         return _internal_error(source.path, exc)
-    r = ScanResult(
-        findings=findings,
-        files_scanned=1,
-        identifiers_scanned=_count_identifiers(source.text, source.entries),
-    )
-    r.verdict = compute_verdict(findings, r.files_scanned, options)
-    return r
 
 
 def scan_text(content: str, path: str, options: Options) -> ScanResult:
@@ -110,23 +117,27 @@ def scan_file(path: str, options: Options) -> ScanResult:
     return _check(_load(path), options, {})
 
 
-def _expand(paths: Iterable[str]) -> Iterator[str]:
+def _load_all(paths: Iterable[str]) -> Iterator[_Source]:
     for p in paths:
         if os.path.isdir(p):
-            for root, _dirs, files in os.walk(p):
+            # os.walk() skips a folder that it cannot list without a word.
+            locked: List[OSError] = []
+            for root, _dirs, files in walk(p, locked.append):
                 for name in files:
                     full = os.path.join(root, name)
                     if _plausible(full):
-                        yield full
+                        yield _load(full)
+            for e in locked:
+                yield _Source(e.filename, failure=_not_checked(
+                    e.filename, "cannot read folder: " + str(e), str(e)))
         else:
-            yield p
+            yield _load(p)
 
 
 def scan_paths(paths: Iterable[str], options: Options) -> ScanResult:
     # Read everything first: a crossref can point into any of the files.
     # Sorted, so that the result does not depend on the order of a folder.
-    sources = sorted((_load(p) for p in _expand(paths)),
-                     key=lambda s: s.path)
+    sources = sorted(_load_all(paths), key=lambda s: s.path)
     all_keys = index_keys(e for s in sources for e in s.entries)
     merged = ScanResult()
     for source in sources:

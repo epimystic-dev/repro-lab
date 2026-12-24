@@ -64,9 +64,13 @@ def _tokens(
     one defect gives one finding.
     """
     for lineno, line in ctx["lines"]:
+        judged: Dict[str, bool] = {}
         for token in find(line):
-            if not any(token.written in value
-                       for value in ctx["judged_lines"].get(lineno, ())):
+            if token.written not in judged:
+                judged[token.written] = any(
+                    token.written in value
+                    for value in ctx["judged_lines"].get(lineno, ()))
+            if not judged[token.written]:
                 yield lineno, token
 
 
@@ -76,7 +80,7 @@ def _is_future(r: ValidationResult) -> bool:
 
 def _check_doi_lines(ctx: dict, options: Options) -> List[Finding]:
     findings: List[Finding] = []
-    for lineno, token in _tokens(ctx, find_dois):
+    for lineno, token in [*_tokens(ctx, find_dois), *ctx["doi_fields"]]:
         r = validate_doi(token.text)
         if r.ok:
             continue
@@ -220,6 +224,21 @@ def _check_required_fields(ctx: dict, options: Options) -> List[Finding]:
     return findings
 
 
+def _as_number(text: str) -> Optional[int]:
+    """The number that ``text`` states, or None if it states none."""
+    try:
+        return int(text)
+    except ValueError:
+        pass
+    if not re.fullmatch(r"[+-]?\d+(?:_\d+)*", text):
+        return None
+    # int() refuses more than 4,300 digits, or fewer if Python is set so,
+    # but never less than 640. The first 600 are enough to compare a year.
+    digits = text.lstrip("+-").replace("_", "").lstrip("0")[:600]
+    number = int(digits or "0")
+    return -number if text.startswith("-") else number
+
+
 def _check_future_year(ctx: dict, options: Options) -> List[Finding]:
     findings: List[Finding] = []
     for e in ctx["entries"]:
@@ -231,12 +250,9 @@ def _check_future_year(ctx: dict, options: Options) -> List[Finding]:
                 digits = m.group(0) if m else ""
             else:
                 digits = value
-            try:
-                yr = int(digits)
-            except ValueError:
-                # Not numeric; let other rules handle shape.
-                continue
-            if yr <= options.current_year:
+            yr = _as_number(digits)
+            # Not numeric: let other rules handle shape.
+            if yr is None or yr <= options.current_year:
                 continue
             findings.append(Finding(
                 rule_id="DOI-011",
@@ -653,10 +669,18 @@ def run_all(
     if entries is None:
         entries = (parse_bibtex(text, is_bibliography(path))
                    if "@" in text else [])
-    judged = [(e, name, r) for e in entries
-              for name, r in _judge_fields(e, options)]
+    judged = [(part, name, r) for e in entries for part in (e, *e.hidden)
+              for name, r in _judge_fields(part, options)]
     judged_lines: Dict[int, List[str]] = {}
-    for e, name, _r in judged:
+    doi_fields: List[Tuple[int, Token]] = []
+    for e, name, r in judged:
+        if not (r.ok or _is_future(r) or options.rule_enabled("DOI-015")):
+            # The line rules take over. "doi =" announces a DOI to them; the
+            # other values have to say "arXiv:" or "ISBN" themselves.
+            if name != "doi":
+                continue
+            doi_fields += [(e.field_lines[name], token) for token
+                           in find_dois("doi:" + _bare_value(e, name))]
         for n in range(e.field_lines[name], e.field_end_lines[name] + 1):
             judged_lines.setdefault(n, []).append(e.fields[name])
     ctx = {
@@ -668,6 +692,7 @@ def run_all(
         "all_keys": all_keys or {},
         "judged": judged,
         "judged_lines": judged_lines,
+        "doi_fields": doi_fields,
     }
     # Deduplicate by rule function identity - several rule IDs share the
     # same check callable (e.g. DOI-001..003 all come from _check_doi_lines)

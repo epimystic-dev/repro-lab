@@ -156,8 +156,12 @@ def _execution_count_gaps(nb, options, path):
     if len(executed) < 2:
         return out
     counts = sorted({c.execution_count for c in executed})
-    expected = set(range(counts[0], counts[-1] + 1))
-    missing = sorted(expected - set(counts))
+    # Six missing numbers are enough for the message, however wide a gap is.
+    missing: List[int] = []
+    for low, high in zip(counts, counts[1:]):
+        missing.extend(range(low + 1, min(high, low + 7)))
+        if len(missing) > 5:
+            break
     if missing:
         out.append(Finding(
             rule_id="NBX-004",

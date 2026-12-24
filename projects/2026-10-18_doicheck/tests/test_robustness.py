@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import unittest
 from unittest import mock
 
-from doicheck import rules
+from doicheck import rules, scanner
 from doicheck.scanner import scan_paths
 from doicheck.types import Options, Severity, Verdict
 
@@ -53,6 +54,11 @@ class HostileInputTests(unittest.TestCase):
         self.assertIn("bom.txt:1 [11.1234/x]", out)
 
 
+class Unprintable(Exception):
+    def __str__(self):
+        raise RuntimeError("no text")
+
+
 class InternalErrorTests(unittest.TestCase):
     def setUp(self):
         self.folder, self.first = write_temp("breaks the rule\n", "a.md")
@@ -92,6 +98,85 @@ class InternalErrorTests(unittest.TestCase):
             return []
 
         self._check("doicheck.scanner.parse_bibtex", broken)
+
+    def test_steps_after_the_rules_that_fail(self):
+        for name in ("_count_identifiers", "compute_verdict"):
+            real = getattr(scanner, name)
+            calls = []
+
+            def broken(*args):
+                calls.append(args)
+                if len(calls) == 1:
+                    raise RuntimeError("planted")
+                return real(*args)
+
+            with self.subTest(name):
+                self._check("doicheck.scanner." + name, broken)
+
+    def test_file_that_fails_in_an_unexpected_way(self):
+        for error, reason in (
+            (MemoryError("too large"), "MemoryError: too large"),
+            (ValueError("odd"), "ValueError: odd"),
+            (Unprintable(), "Unprintable: (no message)"),
+        ):
+            def broken(path, *args, **kwargs):
+                if path == self.first:
+                    raise error
+                return open(path, *args, **kwargs)
+
+            with self.subTest(reason):
+                with mock.patch("doicheck.scanner.open", broken, create=True):
+                    rc, out, _err = run_cli(["--json", self.folder])
+                report = json.loads(out)
+                self.assertEqual((rc, report["files_scanned"]), (2, 1))
+                self.assertEqual(
+                    [(f["rule_id"], f["path"]) for f in report["findings"]],
+                    [("DOI-000", self.first), ("DOI-001", self.second)])
+                self.assertEqual(report["findings"][0]["message"],
+                                 "internal error: " + reason)
+
+    def test_an_exit_and_an_interrupt_pass_through(self):
+        for error in (SystemExit(0), KeyboardInterrupt()):
+            with self.subTest(type(error).__name__):
+                with mock.patch("doicheck.scanner.run_all", side_effect=error):
+                    with self.assertRaises(type(error)):
+                        run_cli([self.folder])
+
+
+def _locked(folder):
+    """Patches for a folder that cannot be listed, whoever runs the tests."""
+    def refuse(real):
+        def listing(path="."):
+            if os.path.abspath(path) == os.path.abspath(folder):
+                raise PermissionError(13, "Permission denied", path)
+            return real(path)
+        return listing
+
+    return (mock.patch.object(os, "scandir", refuse(os.scandir)),
+            mock.patch.object(os, "listdir", refuse(os.listdir)))
+
+
+class LockedFolderTests(unittest.TestCase):
+    def test_a_folder_that_cannot_be_listed_is_reported(self):
+        root, _p = write_temp("nothing to report\n", "a.md")
+        inner = os.path.join(root, "inner")
+        os.mkdir(inner)
+        with open(os.path.join(inner, "b.md"), "w", encoding="utf-8") as f:
+            f.write("nothing to report\n")
+        # The folder that was named, and one below it.
+        for folder, others in ((root, 0), (inner, 1)):
+            with self.subTest(files_scanned=others):
+                scandir, listdir = _locked(folder)
+                with scandir, listdir:
+                    rc, out, _err = run_cli(["--json", root])
+                report = json.loads(out)
+                self.assertEqual((rc, report["files_scanned"]), (2, others))
+                finding, = report["findings"]
+                self.assertEqual(
+                    (finding["rule_id"], finding["severity"], finding["path"]),
+                    ("DOI-000", "HIGH", folder))
+                self.assertIn("cannot read folder: ", finding["message"])
+                self.assertIn("Permission denied", finding["message"])
 
 
 if __name__ == "__main__":

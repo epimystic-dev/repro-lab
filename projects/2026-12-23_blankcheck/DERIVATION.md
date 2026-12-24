@@ -22,8 +22,6 @@ What it is not evidence for:
 - It does not show that a rule could only be found this way. Several could be reached from ordinary
   statistical practice; see [below](#where-this-meets-existing-work).
 
-Nothing here speaks for the author of the books.
-
 ## From the layers to the rules
 
 The third column gives the content in this project's words. The books' own wording appears only in

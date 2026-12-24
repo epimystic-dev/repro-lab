@@ -193,6 +193,12 @@ class UsageErrors(OutputCase):
                                    self.notebook(), "-o", "-")
         self.assertIn("stdout", message)
 
+    def test_script_options_without_a_script(self):
+        nb = self.notebook()
+        for args in (["-o", self.path("out.py")], ["-o", "-"], ["--force"]):
+            self.assertIn("--emit-script", self.usage_error(nb, *args), args)
+        self.assertEqual(os.listdir(self.dir), ["a.ipynb"])
+
 
 class ScriptOnStdout(OutputCase):
     def test_replaces_the_report(self):

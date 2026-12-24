@@ -450,5 +450,18 @@ class RuleRegistryShape(unittest.TestCase):
                                        Severity.INFO))
 
 
+class Sources(unittest.TestCase):
+    def test_rules_name_the_text_that_holds_them(self):
+        found = scan_string(_record(enable_thinking=True,
+                                    timestamp="2099-01-01T00:00:00Z"))
+        cited = {f.rule_id: f.citation + f.hint for f in found}
+        cited_by_rule = {r.id: r.citation for r in REGISTRY}
+        for texts in (cited, cited_by_rule):
+            self.assertIn("v0.4.12", texts["EVAL-013"])
+            self.assertNotIn("v0.4.13", texts["EVAL-013"])
+            self.assertIn("internal consistency", texts["EVAL-009"])
+        self.assertIn("#1193", cited_by_rule["EVAL-007"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,7 +2,7 @@
 
 Seventeen rules spanning model-pin, seed-pin, few-shot, limit, sampling,
 tasks-declared-vs-reported, timestamps, bootstrap, enable-thinking, and
-harness-identity defects. Every rule cites a public source. Rule IDs use
+harness-identity defects. Every rule names its source. Rule IDs use
 the ``EVAL-`` prefix.
 
 A clean run means the record is internally consistent and complete
@@ -11,15 +11,13 @@ correct, or that the model would produce them on re-run.
 
 Public spec sources paraphrased (never vendored):
 
-  - lm-evaluation-harness README, configuration docs, and the v0.4.13
+  - lm-evaluation-harness README, configuration docs, the v0.4.13
     release notes documenting the few-shot leakage fix, the scalar-seed
-    normalization fix, the ``enable_thinking`` config validation, and
-    the ``gen_prefix`` resolution fix.
-  - LightEval configuration docs on ``sampling_params`` and the
-    reported silent-drop of ``top_k`` / ``min_p`` / ``presence_penalty``.
-  - PromptLayer 2026 "Why LLM Evaluation Results Aren't Reproducible"
-    guide for the comparability checklist (model pin, seed pin, limit,
-    few-shot count, sampling).
+    normalization fix and the ``gen_prefix`` resolution fix, and the
+    v0.4.12 release notes on ``enable_thinking`` validation.
+  - LightEval configuration docs on ``sampling_params``, and pull
+    requests #1193 and #1195 on ``top_k`` / ``min_p`` /
+    ``presence_penalty``, which its LiteLLM backend does not send.
 """
 
 from __future__ import annotations
@@ -351,8 +349,8 @@ def _no_seed(records, options, path):
 
 
 # EVAL-006: lm-eval-harness v0.4.13 release-note bug: a scalar seed read
-# from a config file where a 4-tuple was required silently normalized to
-# a non-equivalent state. We flag any field named *_seeds (plural, or
+# from a config file was not expanded to the four seeds that the harness
+# expects. We flag any field named *_seeds (plural, or
 # "seeds" alone) whose value is a scalar.
 def _scalar_seed_in_tuple_slot(records, options, path):
     out: List[Finding] = []
@@ -399,10 +397,9 @@ def _dropped(rec: HarnessRecord, k: str, message: str) -> Finding:
         line=rec.source_line,
         path=rec.path,
         hint=("verify the backend accepts this parameter and"
-              " that the harness forwards it; LightEval reported"
-              " a silent-drop class for exactly these fields"),
+              " that the harness forwards it"),
         citation=("LightEval sampling-params docs;"
-                  " huggingface/lighteval issue tracker"),
+                  " huggingface/lighteval pull requests #1193 and #1195"),
     )
 
 
@@ -542,7 +539,7 @@ def _contradicting_scores(records: List[HarnessRecord]) -> List[Finding]:
 
 _FUTURE_HINT = ("set --current-year to override; otherwise a future date"
                 " indicates clock skew or a fabricated record")
-_FUTURE_CITATION = "PromptLayer 2026 reproducibility checklist"
+_FUTURE_CITATION = "internal consistency: no run ends in the future"
 
 
 # A date and a time written as one number: 20261201101500, with or without
@@ -723,11 +720,11 @@ def _enable_thinking_on_mc(records, options, path):
                     subject="enable_thinking",
                     line=rec.source_line,
                     path=path,
-                    hint=("v0.4.13 of lm-evaluation-harness disallows"
+                    hint=("lm-evaluation-harness since v0.4.12 disallows"
                           " enable_thinking for multiple_choice and"
                           " loglikelihood tasks; set it False or exclude"
                           " these tasks"),
-                    citation=("lm-evaluation-harness v0.4.13 release notes"
+                    citation=("lm-evaluation-harness v0.4.12 release notes"
                               " on enable_thinking validation"),
                 ))
     return out
@@ -825,7 +822,7 @@ REGISTRY: List[Rule] = [
          "silent sampling-param drop",
          "a sampling param is declared in config but absent from the"
          " recorded requests or the per-question log",
-         "huggingface/lighteval issue tracker on silent-drop sampling",
+         "huggingface/lighteval pull requests #1193 and #1195",
          _silent_sampling_drop),
     Rule("EVAL-008", Severity.HIGH,
          "duplicate task with differing scores",
@@ -836,7 +833,7 @@ REGISTRY: List[Rule] = [
          "future timestamp",
          "a timestamp field has a year beyond --current-year, or lies more"
          " than a day ahead of the clock",
-         "PromptLayer 2026 reproducibility checklist",
+         _FUTURE_CITATION,
          _future_timestamp),
     Rule("EVAL-010", Severity.MEDIUM,
          "confidence interval without bootstrap",
@@ -857,7 +854,7 @@ REGISTRY: List[Rule] = [
     Rule("EVAL-013", Severity.MEDIUM,
          "enable_thinking on multiple-choice",
          "enable_thinking True combined with a multiple-choice task",
-         "lm-evaluation-harness v0.4.13 release notes",
+         "lm-evaluation-harness v0.4.12 release notes",
          _enable_thinking_on_mc),
     Rule("EVAL-014", Severity.HIGH,
          "score reported alongside an error",

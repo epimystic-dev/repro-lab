@@ -5,20 +5,17 @@
 
 ## Why this exists
 
-The most common cause of non-reproducible ML runs is a seed that is **declared
-somewhere but never applied to the randomization point**. Three documented
-2026 incidents make the pattern concrete:
+One cause of ML runs that cannot be repeated is a seed that is **declared
+somewhere but never applied to the randomization point**. Two reports of
+2026 show the pattern:
 
 - `aidotse/LeakPro` [PR #451](https://github.com/aidotse/LeakPro/pull/451)
   retrofitted a `random_seed` field that had been in the audit schema but
   consumed nowhere.
-- A protein-folding reproducibility audit reported `src/experiment.py` using
-  `np.random.normal(...)` and `train_test_split(...)` without seeds, while
-  `config.yaml` set `random_seed: null`.
 - `lmstudio-ai/mlx-engine` [issue #379](https://github.com/lmstudio-ai/mlx-engine/issues/379)
   documented a `seed` parameter silently ignored on the batched path.
 
-The pattern is always the same: a seed is declared but the function that
+In both, a seed is declared but the function that
 samples never saw it. `seedaudit` walks Python source with the standard
 library `ast` module and flags every call to a known RNG function that
 runs before its own library has been seeded and carries no `seed=` /
@@ -45,6 +42,9 @@ Nine rules, every one grounded in public documentation:
 A file that cannot be read, parsed or checked is reported as SEED-000
 (**HIGH**), and so is a folder that cannot be listed. The other files are
 still scanned. SEED-000 cannot be disabled.
+
+INFO findings are shown only with `--include-info` or `--strict`, also in
+the `--json` report. They change the exit code only with `--strict`.
 
 ### What counts as seeded
 

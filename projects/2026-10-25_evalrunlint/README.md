@@ -8,26 +8,25 @@
 
 Two 2026 observations motivated this tool:
 
-- `lm-evaluation-harness` v0.4.13 (EleutherAI) shipped fixes for a class
-  of defects that had been silently corrupting published numbers: the
-  few-shot sampler could draw the document under test into its own
-  demonstrations; a scalar seed read from a config file was not
-  normalized to the tuple form the harness expected; `gen_prefix` was
-  resolved against the wrong document; and `enable_thinking=True` on
-  multiple-choice tasks failed silently rather than being refused. Every
-  one of those defects leaves a fingerprint in the written `results.json`
-  that a shape-level linter can see.
-- The LightEval configuration tracker records a sampling-param
-  silent-drop class: `top_k`, `min_p`, `presence_penalty` are accepted
-  by the config model but then not sent to the backend. Nothing in the
-  resulting file flags that the run used different sampling than was
-  requested. A linter that compares declared sampling against the
-  sampling actually recorded on request-level entries catches this.
+- The release notes of `lm-evaluation-harness` (EleutherAI) name defects
+  that can change a score. Fixed in v0.4.13: the few-shot sampler could
+  draw the document under test into its own demonstrations; a scalar
+  `seed` from a config file was not normalized as on the command line; and
+  `gen_prefix` was resolved against the wrong document. Since v0.4.12,
+  `enable_thinking=True` on multiple-choice tasks is refused; it failed
+  silently before. Some of this can be seen in the written `results.json`,
+  such as the last one (EVAL-013). Some cannot, such as the first.
+- In the LiteLLM backend of LightEval, `top_k`, `min_p` and
+  `presence_penalty` are accepted by the config model but not sent
+  (pull requests, still open in December 2026:
+  [#1193](https://github.com/huggingface/lighteval/pull/1193) and
+  [#1195](https://github.com/huggingface/lighteval/pull/1195)). Where a
+  file records the requests, a linter can compare them with the declared
+  sampling (EVAL-007). The result file of LightEval does not hold them.
 
-Beyond those specific bug classes, every published guide to
-reproducibility (PromptLayer 2026; the EleutherAI README; the EvalPlus
-README) agrees on a checklist that most published result files only
-partially satisfy: a model pinned to an immutable revision; a seed set;
+A result can be compared with another one only if its file says how it was
+made. The checklist of this tool follows the options and fields that the
+harnesses document: a model pinned to an immutable revision; a seed set;
 `--limit` off (or the record marked partial); one `num_fewshot` per
 task; bootstrap iterations consistent with any confidence interval
 reported; declared tasks all actually reported; a harness git-hash
@@ -42,7 +41,7 @@ correct, or that the model would produce them on re-run.
 
 ## What it checks
 
-Seventeen rules, every one citing its public source, and EVAL-000 for
+Seventeen rules, each with its source, and EVAL-000 for
 input that could not be checked:
 
 | Rule | Severity | What it flags | Public source |
@@ -54,17 +53,22 @@ input that could not be checked:
 | EVAL-004 | HIGH | the same task has two different few-shot counts, within one record or between two records of the scan; or a count for the whole run is not that of its tasks | lm-eval-harness per-task fewshot config |
 | EVAL-005 | MEDIUM | no seed field present anywhere on the record | lm-eval-harness `seed` / `random_seed` |
 | EVAL-006 | HIGH | a field named `*_seeds` carries a scalar value instead of a list | lm-evaluation-harness v0.4.13 release notes |
-| EVAL-007 | HIGH | a sampling param is declared in the config block but absent from the recorded requests, or from every question in the log of the same run (silent-drop) | huggingface/lighteval issue tracker |
+| EVAL-007 | HIGH | a sampling param is declared in the config block but absent from the recorded requests, or from every question in the log of the same run (silent-drop) | huggingface/lighteval pull requests #1193 and #1195 |
 | EVAL-008 | HIGH | the same score is recorded twice with different values: a key in the results repeated inside one JSON object, or two records of the same measurement | lm-eval-harness task-registry duplicate detection |
-| EVAL-009 | MEDIUM | a text timestamp has a year beyond `--current-year`, or a numeric one (seconds since 1970, fractions of them, or a date such as `20261201101500`) lies more than a day in the future | PromptLayer 2026 reproducibility checklist |
+| EVAL-009 | MEDIUM | a text timestamp has a year beyond `--current-year`, or a numeric one (seconds since 1970, fractions of them, or a date such as `20261201101500`) lies more than a day in the future | internal consistency |
 | EVAL-010 | MEDIUM | a numeric error bar (`stderr`, `*_stderr`, `ci_*`) is present on a task but `bootstrap_iters` is zero, or missing in the generic layout | lm-eval-harness `bootstrap_iters` docs |
 | EVAL-011 | INFO | a task reports a score but `n_samples` is zero or negative | lm-eval-harness per-task n_samples recording |
 | EVAL-012 | HIGH | the config declares N tasks but `results` reports fewer, or none; an entry without a value counts as not reported | lm-eval-harness task-selection docs |
-| EVAL-013 | MEDIUM | `enable_thinking=True` combined with a multiple-choice task | lm-evaluation-harness v0.4.13 release notes |
+| EVAL-013 | MEDIUM | `enable_thinking=True` combined with a multiple-choice task | lm-evaluation-harness v0.4.12 release notes |
 | EVAL-014 | HIGH | a task has a numeric score, and an `error` / `traceback` field stands beside it, directly in the result block or directly in the record; in the generic layout only for the usual score names | lm-eval-harness task-level error recording |
 | EVAL-015 | INFO | no `git_hash` / `harness_version` recorded on the record | lm-eval-harness `--log-samples` git_hash field |
 | EVAL-016 | INFO | different tasks use different few-shot counts, listed per task, or the count for the whole run differs from theirs without a contradiction | lm-eval-harness per-task fewshot config |
 | EVAL-017 | INFO | a file found in a folder is in no known layout and was skipped | lab contract |
+
+INFO findings are shown only with `--include-info` or `--strict`, also in
+the `--json` report. They change the exit code only with `--strict`.
+The files that EVAL-017 would name are always counted, as `skipped` in the
+last line of the text report and as `files_skipped` in the JSON report.
 
 Two records are the same measurement when they have the task, metric and
 filter in common and agree in everything that they say about the run. That
@@ -143,7 +147,8 @@ python -m pip install -e .
 python -m evalrunlint path/to/results.json
 python -m evalrunlint path/to/output_folder
 python -m evalrunlint --json path/to/results.json > findings.json
-python -m evalrunlint --disable EVAL-015 path/to/results.json
+python -m evalrunlint --include-info path/to/results.json  # also show EVAL-011, -015, -016, -017
+python -m evalrunlint --disable EVAL-013 path/to/results.json
 python -m evalrunlint --current-year 2026 path/to/results.jsonl
 ```
 
@@ -329,6 +334,11 @@ git-ignored.
 
 ## Changes
 
+- **0.2.1** - Three rules name their right source. EVAL-013 names the release
+  notes of lm-evaluation-harness v0.4.12, not v0.4.13, also in its hint.
+  EVAL-007 names the two pull requests of LightEval. EVAL-009 names internal
+  consistency; it named an article by PromptLayer that can no longer be read
+  at its address. What is reported has not changed.
 - **0.2.0** - Result files are read by the key names that lm-eval-harness
   and LightEval really write. **Files that passed before can show new
   findings.** Every change in default behaviour:

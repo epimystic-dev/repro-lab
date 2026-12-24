@@ -15,11 +15,11 @@ Public spec sources paraphrased (never vendored):
     ``language_info``.
   - IPython documentation on magics, shell access and help
     (ipython.readthedocs.io).
-  - 2026 arXiv findings on notebook reproducibility: FlowBook on
-    out-of-order execution (arXiv 2605.01560); the GitHub study
-    reporting 24% notebook executability; the Kaggle crash study
-    (JunoBench) reporting 74.3% of notebook-specific crashes stem from
-    out-of-order execution.
+  - arXiv findings on notebooks: FlowBook on cells that are run in any
+    order (arXiv 2605.01560); "Why do Machine Learning Notebooks Crash?"
+    (arXiv 2411.16795), where out-of-order execution is the most frequent
+    of the notebook-specific causes in a hand-labelled sample of crashes
+    (60.0% on GitHub, 74.3% on Kaggle).
 
 A clean run means the notebook's execution record is internally
 consistent against the named checklist. It does **not** guarantee that
@@ -53,7 +53,7 @@ class Rule:
 
 _FLOWBOOK_CITE = (
     "FlowBook (arXiv 2605.01560, 2026) on out-of-order cell execution;"
-    " JunoBench (arXiv 2510.18013) on Kaggle crash root causes"
+    " Wang et al. (arXiv 2411.16795) on the causes of notebook crashes"
 )
 _NBFORMAT_CITE = "nbformat v4 schema (jupyter.org/nbformat)"
 _IPYTHON_CITE = (

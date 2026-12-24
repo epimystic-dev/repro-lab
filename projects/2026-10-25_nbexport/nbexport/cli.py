@@ -90,6 +90,12 @@ def _parse_argv(argv: Sequence[str]) -> argparse.Namespace:
                      - {rule.id for rule in ALL_RULES})
     if unknown:
         p.error("unknown rule id: " + ", ".join(map(_visible, unknown)))
+    if args.emit_script is None:
+        for name, given in (("-o", args.output is not None),
+                            ("--force", args.force)):
+            if given:
+                p.error(name + " needs --emit-script linear or"
+                        " --emit-script executed")
     if args.output is not None and len(args.paths) > 1:
         p.error("-o takes the script of one notebook, but "
                 + str(len(args.paths)) + " paths were given")

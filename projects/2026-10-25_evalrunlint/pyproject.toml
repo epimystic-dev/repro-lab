@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "evalrunlint"
-version = "0.2.0"
+version = "0.2.1"
 description = "Offline comparability linter for evaluation-harness result files (lm-eval-harness, EvalPlus, LightEval and the like)."
 readme = "README.md"
 license = "MIT"

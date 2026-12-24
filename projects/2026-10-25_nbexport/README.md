@@ -10,26 +10,28 @@
 Jupyter notebooks permit out-of-order cell execution. The convenience
 is real; the cost is that notebooks silently accumulate hidden state
 and implicit dependencies, and a notebook that works in the author's
-interactive session often fails under 'Restart and Run All'.
+interactive session can fail under 'Restart and Run All'.
 
-Three 2026 arXiv studies make the signal unambiguous:
+Three studies measured parts of this:
 
-- A survey of GitHub notebooks found only ~24% were fully executable
-  top-to-bottom, and even after manual troubleshooting only ~11% of
-  one studied sample became reproducible (*A Study of Scientific
-  Computational Notebook Quality*, arXiv 2603.22726).
-- FlowBook (arXiv 2605.01560) demonstrates that out-of-order execution
-  is the root cause of a dominant share of silent reproducibility
-  failures, evaluated against 61 Kaggle competition notebooks.
-- JunoBench (arXiv 2510.18013), a crash-root-cause corpus of ML
-  notebooks, attributes 74.3% of Kaggle notebook-specific crashes to
-  cells being executed in an incorrect sequence.
+- Pimentel et al. (*A Large-scale Study about Quality and
+  Reproducibility of Jupyter Notebooks*, MSR 2019) ran notebooks from
+  GitHub. Only 24% ran to the end and 4% gave the same results, as quoted
+  in arXiv 2603.22726. That is for all causes together, not for the
+  execution order alone.
+- Wang et al. (*Why do Machine Learning Notebooks Crash?*, arXiv
+  2411.16795) labelled 746 crashes by hand. About one in five (19.4%) had a
+  cause that is specific to notebooks. Among these, out-of-order execution
+  was the most frequent cause: 60.0% on GitHub and 74.3% on Kaggle.
+- FlowBook (arXiv 2605.01560) checked 61 Kaggle notebooks with 999 cells
+  and flagged 203 cells as inconsistent on a rerun. For 126 of them (62%)
+  a rerun changes a visible output.
 
-Every one of those defects leaves a fingerprint in the file. `nbexport`
-is nine shape-level offline checks against that fingerprint, plus a
-script exporter that gives the reviewer the two orderings they actually
-need: the top-to-bottom story the author claims, and the recorded
-execution the kernel actually saw.
+Cells that were run out of order often leave a trace in the file, above
+all in the execution counts. `nbexport` is nine shape-level offline checks
+of the stored record, plus a script exporter that gives the reviewer the
+two orderings they actually need: the top-to-bottom story the author
+claims, and the recorded execution the kernel actually saw.
 
 A clean run means the notebook's execution record is internally
 consistent against the named checklist. It does **not** guarantee that
@@ -54,6 +56,9 @@ could not be read or checked:
 | NBX-008 | INFO | notebook `language_info.name` is not Python | nbformat v4 schema |
 | NBX-009 | HIGH | cell has `execution_count` set but empty source (cleared after execution) | nbformat v4 schema |
 
+INFO findings are shown only with `--include-info` or `--strict`, also in
+the `--json` report. They change the exit code only with `--strict`.
+
 ## Install and run
 
 Python 3.9 or later. No third-party dependencies.
@@ -64,6 +69,7 @@ python -m pip install -e .
 # lint
 python -m nbexport path/to/notebook.ipynb
 python -m nbexport --json path/to/notebook.ipynb > findings.json
+python -m nbexport --include-info path/to/notebook.ipynb  # also show NBX-004, NBX-008
 python -m nbexport --disable NBX-005 path/to/notebook.ipynb
 
 # emit a script
@@ -87,7 +93,8 @@ file, such as `a.ipynb` and `a.json`, the second script is not written and
 the exit code is 2, with `--force` too. A notebook that is read in this
 run is never overwritten. `-o` takes the script of one notebook, so it is
 an error with more than one path.
-`-o -` cannot be combined with `--json`.
+`-o -` cannot be combined with `--json`. `-o` and `--force` are errors
+without `--emit-script`.
 
 ### Exit codes
 
@@ -97,7 +104,7 @@ Per the lab-wide CLI contract:
 |---|---|
 | 0 | `healthy`: no HIGH, no MEDIUM, no INFO above threshold |
 | 1 | `needs-attention`: MEDIUM finding(s), or INFO under `--strict`, or no file read (unknown) |
-| 2 | `unhealthy`: HIGH finding(s) or unreadable input, an unknown flag or rule id, an internal error, or `--strict` + unknown |
+| 2 | `unhealthy`: HIGH finding(s) or unreadable input, an unknown flag or rule id, options that do not go together, an internal error, or `--strict` + unknown |
 
 With `--emit-script` the exit code is the higher of this one and the
 exporter's: 1 when a cell does not parse, 2 when a script could not be
@@ -148,6 +155,10 @@ named on stderr as `cell[i] does not parse: ...`, and listed under
 What this tool does **not** do:
 
 - It does not execute the notebook. It reads the record only.
+- It does not look for missing data files or packages, which also stop a
+  notebook. In arXiv 2603.22726, 2 of 19 scientific notebooks were fully
+  reproducible, 15 were not, and 2 could not be judged. Of the 15, 11
+  lacked data files and 4 failed on imports or incompatible dependencies.
 - NBX-006 (use before definition) reads the syntax tree of each cell.
   The body of a function counts in the cell that calls it by its name.
   A generator function or an `async` function counts only where its call
@@ -214,9 +225,9 @@ cannot judge as `unknown` with exit 1; `nbexport` exits 2.
 
 Field names and shape semantics are derived from the public **nbformat
 v4** schema (jupyter.org/nbformat). The defect taxonomy is paraphrased
-from the three arXiv studies cited above. No reference implementation
-of `nbconvert`, `jupytext`, `papermill`, or any similar tool was read,
-vendored, or mirrored. This tool is an independent implementation and
+from public arXiv studies (2603.22726, 2605.01560, 2510.18013). No
+reference implementation of `nbconvert`, `jupytext`, `papermill`, or any
+similar tool was read, vendored, or mirrored. This tool is an independent implementation and
 is **not affiliated with or endorsed by** Project Jupyter.
 
 ## Development
@@ -234,6 +245,12 @@ git-ignored.
 
 ## Changes
 
+- **0.2.1** - `-o` or `--force` without `--emit-script` is a usage error with
+  exit code 2. Before, they were ignored without a word and no script was
+  written. NBX-001, NBX-002 and NBX-006 name another study beside FlowBook as
+  their source: arXiv 2411.16795 in place of JunoBench. "Why this exists"
+  credited three figures to papers that do not hold them or do not say what
+  was claimed; it is corrected.
 - **0.2.0** - Notebook commands no longer break the exported script, and
   a file that `nbexport` did not write is never overwritten without
   `--force`. Every change in default behaviour:

@@ -5,13 +5,12 @@
 
 ## Why this exists
 
-Scholarly artifacts fail reproducibility at the citation layer long before
-they fail at the data layer. The 2026 wave of hallucinated-reference work
-(doi-checker at ACM; BibTeX Verifier; CheckIfExist, arXiv 2602.15871;
-HALLMARK, arXiv 2607.18360) has produced several good tools - but every one
-of them resolves identifiers against a live registry at scan time, which
-rules them out of offline CI, pre-commit hooks, and air-gapped research
-environments.
+Reference lists hold identifiers that are mistyped or invented. Recent work
+on invented references asks live databases: CheckIfExist (arXiv 2602.15871)
+queries CrossRef, Semantic Scholar and OpenAlex, and the checkers with a
+lookup that the benchmark HALLMARK (arXiv 2607.18360) compares ask live
+databases too. Such a check cannot run in offline CI, in a pre-commit hook
+without a network, or in an air-gapped research environment.
 
 `doicheck` checks what can be checked without a network: format against the
 public spec, and checksum where one is defined. A clean run means the record
@@ -36,7 +35,7 @@ or folder that was not checked:
 | DOI-008 | HIGH | ISBN-10 failed mod-11 checksum | ISO 2108 |
 | DOI-009 | HIGH | ISBN-13 failed mod-10 checksum | ISO 2108 |
 | DOI-010 | MEDIUM | BibTeX entry missing a required field for its type, after biblatex names and `crossref` are taken into account | BibTeX user's guide, biblatex manual |
-| DOI-011 | MEDIUM | `year`, or the first four digits of `date`, is in the future | 2026 hallucination studies |
+| DOI-011 | MEDIUM | `year`, or the first four digits of `date`, is in the future | HALLMARK (arXiv 2607.18360), type `future_date` |
 | DOI-012 | MEDIUM | BibTeX field has an empty value | BibTeX user's guide |
 | DOI-013 | HIGH | The same cite key twice in one file; BibTeX keeps the first entry and skips the others | BibTeX "Repeated entry" message |
 | DOI-014 | MEDIUM | BibTeX field has unbalanced braces | BibTeX user's guide |
@@ -44,6 +43,9 @@ or folder that was not checked:
 | DOI-016 | MEDIUM | `crossref` names a key that is in none of the scanned files | BibTeX "bad cross reference" message |
 | DOI-017 | MEDIUM | Two cite keys in one file differ only in letter case: one key for BibTeX, two for biber | biber manual, change in 0.9.6 |
 | DOI-018 | INFO | `crossref` parent stands before its child in the same file; BibTeX needs it later, biber does not | BibTeX user's guide, cross-referencing |
+
+INFO findings are shown only with `--include-info` or `--strict`, also in
+the `--json` report. They change the exit code only with `--strict`.
 
 ### Where it looks for identifiers
 
@@ -127,6 +129,7 @@ Python 3.9 or later. No third-party dependencies.
 python -m pip install -e .
 python -m doicheck path/to/references.bib
 python -m doicheck --json path/to/references.bib > findings.json
+python -m doicheck --include-info path/to/references.bib  # also show DOI-018
 python -m doicheck --disable DOI-003 path/to/references.bib
 python -m doicheck --current-date 2026-12 path/to/references.bib
 ```
@@ -224,6 +227,10 @@ authors of any such tool.
 
 ## Changes
 
+- **0.2.1** - DOI-011 names HALLMARK (arXiv 2607.18360) as its source, which
+  lists a date in the future as a type of invented reference. It named
+  CheckIfExist (arXiv 2602.15871) before, which does not speak of future
+  years. What is reported has not changed.
 - **0.2.0** - Documents and bibliographies are read the way people write
   them. **Files that passed before can show new findings, and the other way
   round.** Every change in default behaviour:

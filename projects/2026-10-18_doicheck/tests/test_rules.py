@@ -352,6 +352,12 @@ class RuleFiringTests(unittest.TestCase):
             + repr([(f.rule_id, f.message) for f in findings])
         )
 
+    def test_future_year_names_its_source(self):
+        found = scan_string("@misc{a, title = {T}, year = {2031}}",
+                            options=Options(current_year=2026))
+        self.assertEqual(rule_ids(found), ("DOI-011",))
+        self.assertIn("2607.18360", found[0].citation)
+
 
 if __name__ == "__main__":
     unittest.main()

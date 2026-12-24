@@ -267,8 +267,8 @@ def _check_future_year(ctx: dict, options: Options) -> List[Finding]:
                 path=ctx["path"],
                 hint="A future year typically indicates a hallucinated or"
                      " uncorrected citation.",
-                citation="Internal consistency; see 2026 citation-hallucination"
-                         " studies (CheckIfExist arXiv 2602.15871)",
+                citation="Internal consistency; see HALLMARK (arXiv"
+                         " 2607.18360), type future_date",
             ))
             break  # year and date say the same thing.
     return findings

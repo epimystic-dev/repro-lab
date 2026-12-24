@@ -18,7 +18,7 @@ top-to-bottom execution would succeed, or produce the recorded outputs.
 
 from __future__ import annotations
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 from .rules import REGISTRY, Check, Rule
 from .types import Finding, Options, ScanResult, Severity, Verdict

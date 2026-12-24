@@ -273,5 +273,13 @@ class RuleRegistryShape(unittest.TestCase):
                                        Severity.INFO))
 
 
+class Sources(unittest.TestCase):
+    def test_order_rules_name_the_papers_on_order(self):
+        for rule in REGISTRY:
+            if rule.id in ("NBX-001", "NBX-002", "NBX-006"):
+                self.assertIn("2605.01560", rule.citation)
+                self.assertIn("2411.16795", rule.citation)
+
+
 if __name__ == "__main__":
     unittest.main()

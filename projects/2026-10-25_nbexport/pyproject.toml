@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nbexport"
-version = "0.2.0"
+version = "0.2.1"
 description = "Lint Jupyter notebooks for execution-order defects and emit a .py script in linear or recorded execution order."
 readme = "README.md"
 license = "MIT"
